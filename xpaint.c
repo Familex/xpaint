@@ -883,7 +883,7 @@ static XImage* images[I_Last];
 
 #include "config.h"
 // include debug.h if exists (for debug functions)
-#if defined(__has_include)
+#ifdef __has_include
     #if __has_include("debug.h")
         #include "debug.h"  // IWYU pragma: keep
     #endif
