@@ -2349,7 +2349,9 @@ void cl_cmd_parse_res_free(ClCPrsResult* res) {
 char* cl_cmd_get_str_dyn(struct InputConsoleData const* d_cl) {
     usize const cmd_len = arrlen(d_cl->cmdarr);
     char* cmd_dyn = ecalloc(cmd_len + 1, sizeof(char));
-    memcpy(cmd_dyn, d_cl->cmdarr, cmd_len);
+    if (cmd_len > 0) {
+        memcpy(cmd_dyn, d_cl->cmdarr, cmd_len);
+    }
     cmd_dyn[cmd_len] = '\0';
     return cmd_dyn;
 }
