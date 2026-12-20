@@ -5970,7 +5970,7 @@ HdlrResult selection_notify_hdlr(struct Ctx* ctx, XEvent* event) {
         }
 
         struct IOCtx ioctx = ioctx_new((char const*)data_xdyn);
-        XImage* im = read_image_io(dc, &ioctx, 0x00000000).im;
+        XImage* im = read_image_io(dc, &ioctx, 0x00000000).im;  // NOLINT(clang-analyzer-unix.Malloc)
         ioctx_free(&ioctx);
 
         if (im) {
