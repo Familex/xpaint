@@ -1811,6 +1811,10 @@ static struct Image read_file_from_memory(struct DrawCtx const* dc, u8 const* da
     if (image_data == NULL) {
         return (struct Image) {0};
     }
+    if (width <= 0 || height <= 0) {
+        free(image_data);
+        return (struct Image) {0};
+    }
     // process image data
     argb* image = (argb*)image_data;
     for (i32 i = 0; i < (width * height); ++i) {
@@ -1832,6 +1836,10 @@ static struct Image read_file_from_memory(struct DrawCtx const* dc, u8 const* da
         32,  // FIXME what is it? (must be 32)
         width * 4
     );
+    if (im == NULL) {
+        free(image_data);
+        return (struct Image) {0};
+    }
 
     return (struct Image) {.im = im, .type = file_type(data, len)};
 }
