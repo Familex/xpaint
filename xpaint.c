@@ -5858,10 +5858,17 @@ HdlrResult selection_request_hdlr(struct Ctx* ctx, XEvent* event) {
             LENGTH(available_targets)
         );
     } else if (request.target == atoms[A_ImagePng]) {
+        i32 const width = ctx->sel_buf.im->width;
+        i32 const height = ctx->sel_buf.im->height;
+        if (width <= 0 || height <= 0) {
+            return HR_Ok;
+        }
         u8* rgb_dyn = ximage_to_rgb(ctx->sel_buf.im, False);
         i32 png_data_size = NIL;
-        stbi_uc* png_imdyn =
-            stbi_write_png_to_mem(rgb_dyn, 0, ctx->sel_buf.im->width, ctx->sel_buf.im->height, 3, &png_data_size);
+        stbi_uc* png_imdyn = NULL;
+        if (rgb_dyn != NULL) {
+            png_imdyn = stbi_write_png_to_mem(rgb_dyn, 0, width, height, 3, &png_data_size);
+        }
         if (png_imdyn != NULL) {
             XChangeProperty(
                 request.display,
