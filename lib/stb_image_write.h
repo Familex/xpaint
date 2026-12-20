@@ -1268,6 +1268,7 @@ static unsigned char stbiw__paeth(int a, int b, int c)
 }
 
 // @OPTIMIZE: provide an option that always forces left-predict or paeth predict
+// NOLINTBEGIN(clang-analyzer-security.ArrayBound)
 static void stbiw__encode_png_line(unsigned char *pixels, ptrdiff_t stride_bytes, int width, int height, int y, int n, int filter_type, signed char *line_buffer)
 {
    static int mapping[] = { 0,1,2,3,4 };
@@ -1303,6 +1304,7 @@ static void stbiw__encode_png_line(unsigned char *pixels, ptrdiff_t stride_bytes
       case 6: for (i=n; i < width*n; ++i) line_buffer[i] = z[i] - stbiw__paeth(z[i-n], 0,0); break;
    }
 }
+// NOLINTEND(clang-analyzer-security.ArrayBound)
 
 STBIWDEF unsigned char *stbi_write_png_to_mem(const unsigned char *pixels, ptrdiff_t stride_bytes, int x, int y, int n, int *out_len)
 {
