@@ -14,6 +14,7 @@ Checks: >
     , -readability-avoid-nested-conditional-operator
     , -bugprone-multi-level-implicit-pointer-conversion
     , -misc-include-cleaner
+    , -llvmlibc-*
 
 WarningsAsErrors: '*'
 ...

@@ -5,6 +5,7 @@
 #include <X11/extensions/sync.h>
 #include <ctype.h>
 #include <dirent.h>
+#include <execinfo.h>
 #include <sys/fcntl.h>
 #include <sys/mman.h>
 #include <sys/time.h>
@@ -1226,24 +1227,27 @@ XTransform xtrans_overlay_transform_mode(struct Input const* input) {
 }
 
 XTransform xtrans_scale(double x, double y) {
-    return (XTransform
-    ) {{{XDoubleToFixed(x), XDoubleToFixed(0.0), XDoubleToFixed(0.0)},
+    return (XTransform) {{
+        {XDoubleToFixed(x), XDoubleToFixed(0.0), XDoubleToFixed(0.0)},
         {XDoubleToFixed(0.0), XDoubleToFixed(y), XDoubleToFixed(0.0)},
-        {XDoubleToFixed(0.0), XDoubleToFixed(0.0), XDoubleToFixed(1.0)}}};
+        {XDoubleToFixed(0.0), XDoubleToFixed(0.0), XDoubleToFixed(1.0)},
+    }};
 }
 
 XTransform xtrans_move(double x, double y) {
-    return (XTransform
-    ) {{{XDoubleToFixed(1.0), XDoubleToFixed(0.0), XDoubleToFixed(x)},
+    return (XTransform) {{
+        {XDoubleToFixed(1.0), XDoubleToFixed(0.0), XDoubleToFixed(x)},
         {XDoubleToFixed(0.0), XDoubleToFixed(1.0), XDoubleToFixed(y)},
-        {XDoubleToFixed(0.0), XDoubleToFixed(0.0), XDoubleToFixed(1.0)}}};
+        {XDoubleToFixed(0.0), XDoubleToFixed(0.0), XDoubleToFixed(1.0)},
+    }};
 }
 
 XTransform xtrans_rotate(double a) {
-    return (XTransform
-    ) {{{XDoubleToFixed(cos(a)), XDoubleToFixed(-sin(a)), XDoubleToFixed(0.0)},
+    return (XTransform) {{
+        {XDoubleToFixed(cos(a)), XDoubleToFixed(-sin(a)), XDoubleToFixed(0.0)},
         {XDoubleToFixed(sin(a)), XDoubleToFixed(cos(a)), XDoubleToFixed(0.0)},
-        {XDoubleToFixed(0.0), XDoubleToFixed(0.0), XDoubleToFixed(1.0)}}};
+        {XDoubleToFixed(0.0), XDoubleToFixed(0.0), XDoubleToFixed(1.0)},
+    }};
 }
 
 XTransform xtrans_from_trans(Transform trans) {
@@ -1281,10 +1285,11 @@ XTransform xtrans_invert(XTransform a) {
 
     XFixed const r02 = XDoubleToFixed((m[0][1] * m[1][2] - m[1][1] * m[0][2]) * inv_det);
     XFixed const r12 = XDoubleToFixed((m[1][0] * m[0][2] - m[0][0] * m[1][2]) * inv_det);
-    return (XTransform
-    ) {{{XDoubleToFixed(m[1][1] * inv_det), XDoubleToFixed(-m[0][1] * inv_det), r02},
+    return (XTransform) {{
+        {XDoubleToFixed(m[1][1] * inv_det), XDoubleToFixed(-m[0][1] * inv_det), r02},
         {XDoubleToFixed(-m[1][0] * inv_det), XDoubleToFixed(m[0][0] * inv_det), r12},
-        {XDoubleToFixed(0.0), XDoubleToFixed(0.0), XDoubleToFixed(1.0)}}};
+        {XDoubleToFixed(0.0), XDoubleToFixed(0.0), XDoubleToFixed(1.0)},
+    }};
 }
 
 void xwindow_set_cardinal(Display* dp, Window window, Atom key, u32 value) {
@@ -1574,7 +1579,8 @@ Pt pt_from_scr_to_cv_xy(struct DrawCtx const* dc, i32 x, i32 y) {
 }
 
 Pt pt_apply_trans(Pt p, Transform trans) {
-    XFixed(*m)[3] = xtrans_from_trans(trans).matrix;
+    XTransform const xf = xtrans_from_trans(trans);
+    XFixed const(*m)[3] = xf.matrix;
 
     // m[2] is not used
     return (Pt) {
@@ -2096,8 +2102,11 @@ static ClCPrsResult cl_cmd_parse_helper(__attribute__((unused)) struct Ctx* ctx,
     switch (cl_cmd_from_string(cmd)) {
         case ClC_Echo: {
             char const* user_msg = strtok(NULL, "");
-            return (ClCPrsResult
-            ) {.t = ClCPrs_Ok, .d.ok.t = ClC_Echo, .d.ok.d.echo.msg_dyn = str_new("%s", COALESCE(user_msg, ""))};
+            return (ClCPrsResult) {
+                .t = ClCPrs_Ok,
+                .d.ok.t = ClC_Echo,
+                .d.ok.d.echo.msg_dyn = str_new("%s", COALESCE(user_msg, "")),
+            };
         }
         case ClC_Set: {
             char const* prop = strtok(NULL, CL_DELIM);
@@ -2141,8 +2150,12 @@ static ClCPrsResult cl_cmd_parse_helper(__attribute__((unused)) struct Ctx* ctx,
                             str_new("%s", cl_set_prop_to_string(ClCDS_Col))
                         );
                     }
-                    return (ClCPrsResult
-                    ) {.t = ClCPrs_Ok, .d.ok.t = ClC_Set, .d.ok.d.set.t = ClCDS_Col, .d.ok.d.set.d.col.v = value};
+                    return (ClCPrsResult) {
+                        .t = ClCPrs_Ok,
+                        .d.ok.t = ClC_Set,
+                        .d.ok.d.set.t = ClCDS_Col,
+                        .d.ok.d.set.d.col.v = value,
+                    };
                 }
                 case ClCDS_UiFont: {
                     char const* font = strtok(NULL, "");  // font with spaces
@@ -2254,8 +2267,11 @@ static ClCPrsResult cl_cmd_parse_helper(__attribute__((unused)) struct Ctx* ctx,
         }
         case ClC_Load: {
             char const* path = strtok(NULL, "");  // path with spaces
-            return (ClCPrsResult
-            ) {.t = ClCPrs_Ok, .d.ok.t = ClC_Load, .d.ok.d.load.path_dyn = path ? str_new("%s", path) : NULL};
+            return (ClCPrsResult) {
+                .t = ClCPrs_Ok,
+                .d.ok.t = ClC_Load,
+                .d.ok.d.load.path_dyn = path ? str_new("%s", path) : NULL,
+            };
         }
         case ClCTag_Invalid:
         case ClCTag_Count: return cl_prs_invarg(str_new("%s", cmd), str_new("unknown command"), NULL);
@@ -2273,8 +2289,11 @@ ClCPrsResult cl_cmd_parse(struct Ctx* ctx, char const* cl) {
 }
 
 ClCPrsResult cl_prs_noarg(char* arg_desc_dyn, char* context_optdyn) {
-    return (ClCPrsResult
-    ) {.t = ClCPrs_ENoArg, .d.noarg.arg_desc_dyn = arg_desc_dyn, .d.noarg.context_optdyn = context_optdyn};
+    return (ClCPrsResult) {
+        .t = ClCPrs_ENoArg,
+        .d.noarg.arg_desc_dyn = arg_desc_dyn,
+        .d.noarg.context_optdyn = context_optdyn,
+    };
 }
 
 ClCPrsResult cl_prs_invarg(char* arg_dyn, char* error_dyn, char* context_optdyn) {
@@ -2820,12 +2839,11 @@ void sel_circ_on_select_drawer(struct Ctx* ctx, union SCI_Arg tool) {
         &CURR_TC(ctx),
         Tool_Drawer,
         &(union ToolData) {
-            .drawer =
-                (struct DrawerData) {
-                    .shape = tool.drawer,
-                    .spacing = tool.drawer == DS_Square ? 0.0 : TOOLS_BRUSH_DEFAULT_SPACING,
-                    .hardness = TOOLS_BRUSH_DEFAULT_HARDNESS,
-                },
+            .drawer = (struct DrawerData) {
+                .shape = tool.drawer,
+                .spacing = tool.drawer == DS_Square ? 0.0 : TOOLS_BRUSH_DEFAULT_SPACING,
+                .hardness = TOOLS_BRUSH_DEFAULT_HARDNESS,
+            },
         }
     );
 }
@@ -2949,8 +2967,9 @@ void sel_circ_init_and_show(struct Ctx* ctx, Button button, i32 x, i32 y) {
                     case Tool_Figure: {
                         struct Item items[] = {
                             {.arg.figure = Figure_Circle, .on_select = &sel_circ_on_select_figure, .icon = I_FigCirc},
-                            {.arg.figure = Figure_Rectangle, .on_select = &sel_circ_on_select_figure, .icon = I_FigRect
-                            },
+                            {.arg.figure = Figure_Rectangle,
+                             .on_select = &sel_circ_on_select_figure,
+                             .icon = I_FigRect},
                             {.arg.figure = Figure_Triangle, .on_select = &sel_circ_on_select_figure, .icon = I_FigTri},
                             {.on_select = &sel_circ_on_select_figure_toggle_fill,
                              .icon = tc->d.fig.fill ? I_FigFillOff : I_FigFillOn},
@@ -3288,18 +3307,17 @@ struct HistItem history_new_as_damage(XImage* im, Rect rect) {
 
     return (struct HistItem) {
         .t = HT_Damage,
-        .d.damage =
-            (struct HistDamage) {
-                .pivot = (Pt) {rect.l, rect.t},
-                .patch = XSubImage(
-                    im,
-                    rect.l,
-                    rect.t,
-                    // inclusive
-                    rect.r - rect.l + 1,
-                    rect.b - rect.t + 1
-                ),
-            },
+        .d.damage = (struct HistDamage) {
+            .pivot = (Pt) {rect.l, rect.t},
+            .patch = XSubImage(
+                im,
+                rect.l,
+                rect.t,
+                // inclusive
+                rect.r - rect.l + 1,
+                rect.b - rect.t + 1
+            ),
+        },
     };
 }
 
@@ -3782,8 +3800,8 @@ static DPt circumcenter_from_height(unsigned N, DPt V, DPt H) {
     if (N & 1) {
         double R = d / (1.0 + c);
         double t = R / d;
-        O.x = V.x + dx * t;
-        O.y = V.y + dy * t;
+        O.x = V.x + (dx * t);
+        O.y = V.y + (dy * t);
     } else {
         // Center is midpoint between V and the midpoint of the opposite side (H)
         O.x = (V.x + H.x) * 0.5;
@@ -4599,7 +4617,8 @@ static u32 draw_module(struct Ctx* ctx, SLModule const* module, Pt c) {
                             u32 str_size =
                                 snprintf(NULL, 0, fmt, tc->line_w, tc->d.drawer.spacing, tc->d.drawer.hardness);
                             char str[str_size + 1];  // +1 for null-terminator
-                            (void
+                            (
+                                void
                             )snprintf(str, sizeof(str), fmt, tc->line_w, tc->d.drawer.spacing, tc->d.drawer.hardness);
 
                             u32 const width = draw_string(dc, str, c, SchmNorm, False);
@@ -5032,8 +5051,12 @@ void setup(Display* dp, struct Ctx* ctx) {
     XSetWMName(
         dp,
         ctx->dc.window,
-        &(XTextProperty
-        ) {.value = (unsigned char*)title, .nitems = strlen(title), .format = 8, .encoding = atoms[A_Utf8string]}
+        &(XTextProperty) {
+            .value = (unsigned char*)title,
+            .nitems = strlen(title),
+            .format = 8,
+            .encoding = atoms[A_Utf8string],
+        }
     );
 
     XSetClassHint(
@@ -5177,12 +5200,11 @@ void setup(Display* dp, struct Ctx* ctx) {
         tc_set_tool(
             &ctx->tcarr[i],
             Tool_Drawer,
-            &(union ToolData) {.drawer =
-                                   (struct DrawerData) {
-                                       .shape = DS_Square,
-                                       .spacing = 0.0,
-                                       .hardness = TOOLS_BRUSH_DEFAULT_HARDNESS,
-                                   }}
+            &(union ToolData) {.drawer = (struct DrawerData) {
+                                   .shape = DS_Square,
+                                   .spacing = 0.0,
+                                   .hardness = TOOLS_BRUSH_DEFAULT_HARDNESS,
+                               }}
         );
     }
 
