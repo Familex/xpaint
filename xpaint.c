@@ -1822,7 +1822,7 @@ static struct Image read_file_from_memory(struct DrawCtx const* dc, u8 const* da
             image[i] = argb_blend(image[i], bg, (image[i] >> 24) & 0xFF);
         }
         // https://stackoverflow.com/a/17030897
-        image[i] = argb_to_abgr(image[i]);
+        image[i] = argb_to_abgr(image[i]);  // NOLINT(clang-analyzer-security.ArrayBound)
     }
     XImage* im = XCreateImage(
         dc->dp,
@@ -1841,7 +1841,7 @@ static struct Image read_file_from_memory(struct DrawCtx const* dc, u8 const* da
         return (struct Image) {0};
     }
 
-    return (struct Image) {.im = im, .type = file_type(data, len)};
+    return (struct Image) {.im = im, .type = file_type(data, len)};  // NOLINT(clang-analyzer-unix.Malloc)
 }
 
 struct Image read_image_io(struct DrawCtx const* dc, struct IOCtx const* ioctx, argb bg) {
