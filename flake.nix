@@ -21,51 +21,63 @@
         packages = rec {
           default = xpaint;
           xpaint = let
-            make = "${pkgs.gnumake}/bin/make";
+            inherit (builtins) head match readFile;
+
+            version = head (
+              pkgs.lib.findFirst (result: result != null)
+              (throw "flake.nix: no VERSION definition found in Makefile")
+              (map (line: match "[[:space:]]*VERSION[[:space:]]*=[[:space:]]*([^[:space:]]+).*" line)
+                (pkgs.lib.splitString "\n" (readFile ./Makefile)))
+            );
           in
-            pkgs.stdenv.mkDerivation rec {
-              name = "xpaint";
+            pkgs.stdenv.mkDerivation {
+              pname = "xpaint";
+              inherit version;
               src = pkgs.lib.cleanSource ./.;
 
-              nativeBuildInputs = with pkgs; [
-                xorg.libX11
-                xorg.libXft
-                xorg.libXext
-                pkg-config
+              nativeBuildInputs = [pkgs.pkg-config];
+
+              buildInputs = [
+                pkgs.libx11
+                pkgs.libxft
+                pkgs.libxext
+                pkgs.basu
               ];
 
-              buildPhase = "${make} ${name}";
-              installPhase = "${make} PREFIX=$out install";
+              buildPhase = "make xpaint";
+              installPhase = "make PREFIX=$out install";
 
               meta = {
                 description = "simple paint application written for X";
                 homepage = "https://github.com/Familex/xpaint";
-                meta.license = pkgs.lib.licenses.mit;
+                license = pkgs.lib.licenses.mit;
                 mainProgram = "xpaint";
               };
             };
         };
 
-        devShells = {
-          default = pkgs.mkShell.override {} {
-            inputsFrom = [self'.packages.default];
-            packages = with pkgs; [
-              util-linux
-              gnumake
-              clang-tools
-              bear
-              bash
-            ];
-          };
+        devShells = let
+          default = self'.packages.default.overrideAttrs (_final: prev: {
+            nativeBuildInputs =
+              prev.nativeBuildInputs
+              ++ [
+                pkgs.util-linux
+                pkgs.clang-tools
+                pkgs.bear
+              ];
+          });
+        in {
+          inherit default;
 
-          debug = pkgs.mkShell.override {} {
-            inputsFrom = [self'.packages.default self'.devShells.default];
-            packages = with pkgs; [
-              cargo-flamegraph
-              heaptrack
-              gdb
-            ];
-          };
+          debug = default.overrideAttrs (_final: prev: {
+            nativeBuildInputs =
+              prev.nativeBuildInputs
+              ++ [
+                pkgs.cargo-flamegraph
+                pkgs.heaptrack
+                pkgs.gdb
+              ];
+          });
         };
 
         formatter = pkgs.alejandra;
