@@ -41,7 +41,7 @@
                 pkgs.libx11
                 pkgs.libxft
                 pkgs.libxext
-                pkgs.basu
+                pkgs.systemdLibs
               ];
 
               buildPhase = "make xpaint";
@@ -76,6 +76,7 @@
                 pkgs.cargo-flamegraph
                 pkgs.heaptrack
                 pkgs.gdb
+                pkgs.d-spy
               ];
           });
         };

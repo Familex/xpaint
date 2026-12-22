@@ -74,7 +74,7 @@ dist: clean ## create distribution archive
 	@rm -rf ./xpaint-$(VERSION)
 
 check-deps: ## verify all dependencies are available
-	@$(PKG_CONFIG) --print-errors --exists x11 xext xft xrender fontconfig
+	@$(PKG_CONFIG) --print-errors --exists x11 xext xft xrender fontconfig libsystemd
 
 check: ## check code with clang-tidy
 	$(CLANGTIDY) --use-color $(SRC)
@@ -94,8 +94,8 @@ RELEASE_FLAGS = -flto=auto -O2 -DNDEBUG -D_FORTIFY_SOURCE=2
 DEBUG_FLAGS = -g -fsanitize=address -static-libasan
 DEBUG_NO_SYMBOLS_FLAGS = -O0 -Wno-error
 
-INCS = $(shell $(PKG_CONFIG) --cflags x11 xext xft xrender fontconfig)
-LIBS = $(shell $(PKG_CONFIG) --libs x11 xext xft xrender fontconfig) -lm
+INCS = $(shell $(PKG_CONFIG) --cflags x11 xext xft xrender fontconfig libsystemd)
+LIBS = $(shell $(PKG_CONFIG) --libs x11 xext xft xrender fontconfig libsystemd) -lm
 DEFINES = \
 	-D_POSIX_C_SOURCE=200809L \
 	-DVERSION=\"$(VERSION)\" \

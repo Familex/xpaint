@@ -5,10 +5,14 @@
 #include <X11/extensions/sync.h>
 #include <ctype.h>
 #include <dirent.h>
+#include <errno.h>
 #include <execinfo.h>
+#include <poll.h>
 #include <sys/fcntl.h>
 #include <sys/mman.h>
 #include <sys/time.h>
+#include <systemd/sd-bus.h>
+#include <time.h>
 #include <unistd.h>
 
 // libs
@@ -488,6 +492,11 @@ struct Ctx {
             } file;
         } d;
     } inp, out;
+
+    struct IpcCtx {
+        sd_bus* bus;
+        sd_bus_slot* bus_slot;
+    } ipc_ctx;
 };
 
 #define ENUM_DECL_HELPER(p_tag, p_str) p_tag,
@@ -858,6 +867,10 @@ static void brush_cache_free(struct Brush* brush);
 static void brush_cache_update(struct DrawerData const* data, u32 line_w, argb col, struct Brush* brush_in_out);
 
 static int trigger_clipboard_paste(struct DrawCtx* dc, Atom selection_target);
+
+static void ipc_free(struct IpcCtx* ipc_ctx);
+static Bool ipc_init(struct IpcCtx* ipc_ctx, const sd_bus_vtable* vtable, void* ctx);
+static int ipc_method_set_mode(sd_bus_message* m, void* userdata, sd_bus_error* ret_error);
 
 static struct Ctx ctx_init(Display* dp);
 static void xextinit(Display* dp);
@@ -4917,6 +4930,76 @@ int trigger_clipboard_paste(struct DrawCtx* dc, Atom selection_target) {
     return XConvertSelection(dc->dp, atoms[A_Clipboard], selection_target, atoms[A_XSelData], dc->window, CurrentTime);
 }
 
+void ipc_free(struct IpcCtx* ipc_ctx) {
+    if (ipc_ctx == NULL) {
+        return;
+    }
+    ipc_ctx->bus_slot = sd_bus_slot_unref(ipc_ctx->bus_slot);
+    ipc_ctx->bus = sd_bus_unref(ipc_ctx->bus);
+}
+
+Bool ipc_init(struct IpcCtx* ipc_ctx, const sd_bus_vtable* vtable, void* ctx) {
+    if (ipc_ctx == NULL) {
+        return False;
+    }
+
+    if (sd_bus_open_user(&ipc_ctx->bus) < 0) {
+        return False;
+    }
+
+    if (sd_bus_add_object_vtable(
+            ipc_ctx->bus,
+            &ipc_ctx->bus_slot,
+            "/io/fami/xpaint",
+            "io.fami.xpaint.Control",
+            vtable,
+            ctx
+        )
+        < 0) {
+        ipc_free(ipc_ctx);
+        return False;
+    }
+
+    if (sd_bus_request_name(ipc_ctx->bus, "io.fami.xpaint", 0) < 0) {
+        ipc_free(ipc_ctx);
+        return False;
+    }
+
+    return True;
+}
+
+static int ipc_method_set_mode(sd_bus_message* m, void* userdata, sd_bus_error* ret_error) {
+    struct Ctx* ctx = userdata;
+
+    const char* mode = NULL;
+    int r = sd_bus_message_read(m, "s", &mode);
+    if (r < 0) {
+        return r;
+    }
+
+    enum InputTag tag = InputT_Interact;
+    if (strcmp(mode, "int") == 0) {
+        tag = InputT_Interact;
+    } else if (strcmp(mode, "col") == 0) {
+        tag = InputT_Color;
+    } else if (strcmp(mode, "cmd") == 0) {
+        tag = InputT_Console;
+    } else if (strcmp(mode, "tfm") == 0) {
+        tag = InputT_Transform;
+    } else if (strcmp(mode, "txt") == 0) {
+        tag = InputT_Text;
+    } else {
+        sd_bus_error_set_const(ret_error, SD_BUS_ERROR_INVALID_ARGS, "Unsupported mode");
+
+        return -EINVAL;
+    }
+
+    input_mode_set(ctx, tag);
+    update_screen(ctx, PNIL, False);
+
+    return sd_bus_reply_method_return(m, "");
+}
+
 void dc_cache_init(struct Ctx* ctx) {
     struct DrawCtx* dc = &ctx->dc;
     struct Input* inp = &ctx->input;
@@ -4992,6 +5075,20 @@ void xextinit(Display* dp) {
 void setup(Display* dp, struct Ctx* ctx) {
     assert(dp);
     assert(ctx);
+
+    /* ipc */ {
+        static sd_bus_vtable app_vtable[] = {
+            SD_BUS_VTABLE_START(0),
+
+            SD_BUS_METHOD("SetMode", "s", "", ipc_method_set_mode, 0),
+
+            SD_BUS_VTABLE_END
+        };
+
+        if (!ipc_init(&ctx->ipc_ctx, app_vtable, ctx)) {
+            (void)fprintf(stderr, "xpaint: failed to initialize D-Bus IPC, continuing without it\n");
+        }
+    }
 
     /* init fontconfig */ {
         if (!FcInit()) {
@@ -5224,6 +5321,31 @@ void setup(Display* dp, struct Ctx* ctx) {
     XMapRaised(dp, ctx->dc.window);
 }
 
+static int bus_timeout_ms(sd_bus* bus, int* timeout_ms) {
+    uint64_t deadline = 0;
+    int const r = sd_bus_get_timeout(bus, &deadline);
+    if (r < 0) {
+        return r;
+    }
+
+    if (deadline == UINT64_MAX) {
+        *timeout_ms = -1;
+        return 0;
+    }
+
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) < 0) {
+        return -errno;
+    }
+
+    uint64_t const now_us = ((uint64_t)now.tv_sec * 1000000ULL) + ((uint64_t)now.tv_nsec / 1000ULL);
+    uint64_t const delta = deadline > now_us ? deadline - now_us : 0;
+    uint64_t const ms = (delta / 1000ULL) + (uint64_t)(delta % 1000ULL != 0);
+
+    *timeout_ms = ms > (uint64_t)INT_MAX ? INT_MAX : (int)ms;
+    return 0;
+}
+
 void run(struct Ctx* ctx) {
     static HdlrResult (*const handlers[LASTEvent])(struct Ctx*, XEvent*) = {
         [KeyPress] = &key_press_hdlr,
@@ -5239,16 +5361,100 @@ void run(struct Ctx* ctx) {
         [MappingNotify] = &mapping_notify_hdlr,
     };
 
-    HdlrResult running = HR_Ok;
-    XEvent event = {0};
+    Display* dpy = ctx->dc.dp;
 
-    XSync(ctx->dc.dp, False);
-    while (running != HR_Quit && !XNextEvent(ctx->dc.dp, &event)) {
-        if (XFilterEvent(&event, ctx->dc.window)) {
-            continue;
+    const int x_fd = ConnectionNumber(dpy);
+    sd_bus* bus = ctx->ipc_ctx.bus;
+
+    HdlrResult running = HR_Ok;
+
+    XSync(dpy, False);
+
+    while (running != HR_Quit) {
+        if (bus != NULL) {
+            int r = 0;
+            while ((r = sd_bus_process(bus, NULL)) > 0) {
+                ;
+            }
+            if (r < 0) {
+                (void)fprintf(stderr, "xpaint: D-Bus IPC error, continuing without it\n");
+                ipc_free(&ctx->ipc_ctx);
+                bus = NULL;
+            }
         }
-        if (handlers[event.type]) {
-            running = handlers[event.type](ctx, &event);
+
+        for (int i = 0; i < 64 && XEventsQueued(dpy, QueuedAlready) > 0; ++i) {
+            XEvent event;
+            XNextEvent(dpy, &event);
+
+            if (XFilterEvent(&event, ctx->dc.window)) {
+                continue;
+            }
+
+            if ((unsigned)event.type < LASTEvent && handlers[event.type]) {
+                running = handlers[event.type](ctx, &event);
+            }
+
+            if (running == HR_Quit) {
+                break;
+            }
+        }
+
+        if (running == HR_Quit) {
+            break;
+        }
+
+        int timeout = -1;
+        struct pollfd fds[2] = {
+            {.fd = x_fd, .events = POLLIN},
+        };
+        nfds_t nfds = 1;
+
+        if (bus != NULL) {
+            int const bus_fd = sd_bus_get_fd(bus);
+            int const bus_events = sd_bus_get_events(bus);
+            int bus_timeout = -1;
+            int const timeout_res = bus_timeout_ms(bus, &bus_timeout);
+
+            if (bus_fd < 0 || bus_events < 0 || timeout_res < 0) {
+                (void)fprintf(stderr, "xpaint: D-Bus IPC error, continuing without it\n");
+                ipc_free(&ctx->ipc_ctx);
+                bus = NULL;
+            } else {
+                fds[1] = (struct pollfd) {.fd = bus_fd, .events = (short)bus_events};
+                nfds = 2;
+                timeout = bus_timeout;
+            }
+        }
+
+        if (XEventsQueued(dpy, QueuedAlready) > 0) {
+            timeout = 0;
+        }
+
+        XFlush(dpy);
+
+        int const n = poll(fds, nfds, timeout);
+
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+
+            break;
+        }
+
+        if (fds[0].revents & POLLIN) {
+            XEventsQueued(dpy, QueuedAfterReading);
+        }
+
+        if (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+            break;
+        }
+
+        if (nfds == 2 && (fds[1].revents & (POLLERR | POLLHUP | POLLNVAL))) {
+            (void)fprintf(stderr, "xpaint: D-Bus connection closed, continuing without it\n");
+            ipc_free(&ctx->ipc_ctx);
+            bus = NULL;
         }
     }
 }
@@ -6076,6 +6282,7 @@ HdlrResult client_message_hdlr(struct Ctx* ctx, XEvent* event) {
 }
 
 void cleanup(struct Ctx* ctx) {
+    /* IPC */ { ipc_free(&ctx->ipc_ctx); }
     /* global */ {
         for (u32 i = 0; i < I_Last; ++i) {
             if (images[i] != NULL) {

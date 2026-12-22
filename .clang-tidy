@@ -15,6 +15,7 @@ Checks: >
     , -bugprone-multi-level-implicit-pointer-conversion
     , -misc-include-cleaner
     , -llvmlibc-*
+    , -llvm-header-guard
 
 WarningsAsErrors: '*'
 ...
