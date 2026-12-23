@@ -637,6 +637,8 @@ typedef struct {
 // clang-format off
 __attribute__((noreturn)) static void die(char const* errstr, ...);
 static void trace(char const* fmt, ...);
+static void warning(char const* fmt, ...);
+static void print_errno(char const* func_name, int errno_positive);
 static void* ecalloc(u32 n, u32 size);
 static u32 digit_count(u32 number);
 static void arrpoputf8(char const* strarr);
@@ -1012,10 +1014,23 @@ void trace(char const* fmt, ...) {
         va_list ap;
 
         va_start(ap, fmt);
-        (void)vfprintf(stdout, fmt, ap);
-        (void)fprintf(stdout, "\n");
+        (void)vfprintf(stderr, fmt, ap);
+        (void)fprintf(stderr, "\n");
         va_end(ap);
     }
+}
+
+void warning(char const* fmt, ...) {
+    va_list ap;
+
+    va_start(ap, fmt);
+    (void)vfprintf(stderr, fmt, ap);
+    (void)fprintf(stderr, "\n");
+    va_end(ap);
+}
+
+void print_errno(char const* func_name, int errno_positive) {
+    warning("xpaint: %s failed errno=%d(%s)", func_name, -errno_positive, strerror(errno_positive));
 }
 
 void* ecalloc(u32 n, u32 size) {
@@ -4939,28 +4954,43 @@ void ipc_free(struct IpcCtx* ipc_ctx) {
 }
 
 Bool ipc_init(struct IpcCtx* ipc_ctx, const sd_bus_vtable* vtable, void* ctx) {
+    int err = -1;
+
     if (ipc_ctx == NULL) {
         return False;
     }
 
-    if (sd_bus_open_user(&ipc_ctx->bus) < 0) {
+    err = sd_bus_open_user(&ipc_ctx->bus);
+    if (err < 0) {
+        print_errno("sd_bus_open_user", -err);
         return False;
     }
 
-    if (sd_bus_add_object_vtable(
-            ipc_ctx->bus,
-            &ipc_ctx->bus_slot,
-            "/io/fami/xpaint",
-            "io.fami.xpaint.Control",
-            vtable,
-            ctx
-        )
-        < 0) {
+    err = sd_bus_add_object_vtable(
+        ipc_ctx->bus,
+        &ipc_ctx->bus_slot,
+        "/io/fami/xpaint",
+        "io.fami.xpaint.Control",
+        vtable,
+        ctx
+    );
+    if (err < 0) {
+        print_errno("sd_bus_add_object_vtable", -err);
         ipc_free(ipc_ctx);
         return False;
     }
 
-    if (sd_bus_request_name(ipc_ctx->bus, "io.fami.xpaint", 0) < 0) {
+    // prefix, INT_MAX, \0
+    char name[16 + 10 + 1] = {0};
+    pid_t pid = getpid();
+    if (snprintf(name, LENGTH(name), "io.fami.xpaint.p%d", pid) < 0) {
+        ipc_free(ipc_ctx);
+        return False;
+    }
+
+    err = sd_bus_request_name(ipc_ctx->bus, name, 0);
+    if (err < 0) {
+        print_errno("sd_bus_request_name", -err);
         ipc_free(ipc_ctx);
         return False;
     }
