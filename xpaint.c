@@ -5121,7 +5121,9 @@ void setup(Display* dp, struct Ctx* ctx) {
     }
 
     /* init fontconfig */ {
-        if (!FcInit()) {
+        // XXX XftInit calls FcInit under the hood
+        // Calling FcInit and XftFontOpenName will mess up cleanup
+        if (!XftInit(NULL)) {
             die("failed to initialize fontconfig");
         }
     }
