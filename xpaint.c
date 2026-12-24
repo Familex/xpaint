@@ -256,11 +256,6 @@ union SCI_Arg;
 
 typedef void (*draw_fn)(struct Ctx* ctx, Pt p);
 
-typedef enum {
-    HR_Quit,
-    HR_Ok,
-} HdlrResult;
-
 struct IOCtxWriteCtx {
     struct IOCtx const* ioctx;
     Bool result_out;
@@ -497,6 +492,12 @@ struct Ctx {
         sd_bus* bus;
         sd_bus_slot* bus_slot;
     } ipc_ctx;
+
+    // Applied at the end of the loop
+    struct {
+        Bool do_quit;
+        char* do_show_message_dyn;
+    } event_loop_result;
 };
 
 #define ENUM_DECL_HELPER(p_tag, p_str) p_tag,
@@ -602,17 +603,6 @@ struct ClCommand {
         } load;
     } d;
 };
-
-enum {
-    ClCPrc_Msg = 0x1,  // wants to show message
-    ClCPrc_Exit = 0x2,  // wants to exit application
-};
-typedef u32 ClCPrcFlags;
-
-typedef struct {
-    ClCPrcFlags flags;
-    char* msg_dyn;  // NULL if not PCCR_MSG
-} ClCPrcResult;
 
 typedef struct {
     enum {
@@ -726,7 +716,7 @@ static void ioctx_write_part(void* pctx, void* data, i32 size);
 static Bool write_io(struct DrawCtx* dc, struct Input const* input, enum ImageType type, struct IOCtx const* ioctx);
 static void image_free(struct Image* im);
 
-static ClCPrcResult cl_cmd_process(struct Ctx* ctx, struct ClCommand const* cl_cmd);
+static void cl_cmd_process(struct Ctx* ctx, struct ClCommand const* cl_cmd);
 static ClCPrsResult cl_cmd_parse(struct Ctx* ctx, char const* cl);
 static ClCPrsResult cl_prs_noarg(char* arg_desc_dyn, char* context_optdyn);
 static ClCPrsResult cl_prs_invarg(char* arg_dyn, char* error_dyn, char* context_optdyn);
@@ -860,6 +850,9 @@ static void update_statusline(struct Ctx* ctx);
 static void show_message(struct Ctx* ctx, char const* msg);
 static void swap_backbuffer(struct Ctx* ctx);
 
+static void queue_quit(struct Ctx* ctx);
+static void queue_show_message(struct Ctx* ctx, char* msg_dyn);
+
 static void dc_cache_init(struct Ctx* ctx);
 static void dc_cache_free(struct DrawCtx* dc);
 // update Pixmaps for XRender interactions
@@ -878,17 +871,17 @@ static struct Ctx ctx_init(Display* dp);
 static void xextinit(Display* dp);
 static void setup(Display* dp, struct Ctx* ctx);
 static void run(struct Ctx* ctx);
-static HdlrResult button_press_hdlr(struct Ctx* ctx, XEvent* event);
-static HdlrResult button_release_hdlr(struct Ctx* ctx, XEvent* event);
-static HdlrResult destroy_notify_hdlr(struct Ctx* ctx, XEvent* event);
-static HdlrResult expose_hdlr(struct Ctx* ctx, XEvent* event);
-static HdlrResult key_press_hdlr(struct Ctx* ctx, XEvent* event);
-static HdlrResult mapping_notify_hdlr(struct Ctx* ctx, XEvent* event);
-static HdlrResult motion_notify_hdlr(struct Ctx* ctx, XEvent* event);
-static HdlrResult configure_notify_hdlr(struct Ctx* ctx, XEvent* event);
-static HdlrResult selection_request_hdlr(struct Ctx* ctx, XEvent* event);
-static HdlrResult selection_notify_hdlr(struct Ctx* ctx, XEvent* event);
-static HdlrResult client_message_hdlr(struct Ctx* ctx, XEvent* event);
+static void button_press_hdlr(struct Ctx* ctx, XEvent* event);
+static void button_release_hdlr(struct Ctx* ctx, XEvent* event);
+static void destroy_notify_hdlr(struct Ctx* ctx, XEvent* event);
+static void expose_hdlr(struct Ctx* ctx, XEvent* event);
+static void key_press_hdlr(struct Ctx* ctx, XEvent* event);
+static void mapping_notify_hdlr(struct Ctx* ctx, XEvent* event);
+static void motion_notify_hdlr(struct Ctx* ctx, XEvent* event);
+static void configure_notify_hdlr(struct Ctx* ctx, XEvent* event);
+static void selection_request_hdlr(struct Ctx* ctx, XEvent* event);
+static void selection_notify_hdlr(struct Ctx* ctx, XEvent* event);
+static void client_message_hdlr(struct Ctx* ctx, XEvent* event);
 static void cleanup(struct Ctx* ctx);
 // clang-format on
 
@@ -1992,10 +1985,8 @@ void image_free(struct Image* im) {
     *im = (struct Image) {0};
 }
 
-ClCPrcResult cl_cmd_process(struct Ctx* ctx, struct ClCommand const* cl_cmd) {
+void cl_cmd_process(struct Ctx* ctx, struct ClCommand const* cl_cmd) {
     assert(cl_cmd);
-    char* msg_to_show = NULL;  // counts as PCCR_Msg at func end
-    ClCPrcFlags result = 0;
 
     switch (cl_cmd->t) {
         case ClC_Set: {
@@ -2009,24 +2000,24 @@ ClCPrcResult cl_cmd_process(struct Ctx* ctx, struct ClCommand const* cl_cmd) {
                 case ClCDS_UiFont: {
                     char const* font = cl_cmd->d.set.d.ui_font.name_dyn;
                     if (!xft_font_set(&ctx->dc, font, &ctx->dc.fnt)) {
-                        msg_to_show = str_new("invalid font name: '%s'", font);
+                        queue_show_message(ctx, str_new("invalid font name: '%s'", font));
                     }
                 } break;
                 case ClCDS_TextFont: {
                     char const* font = cl_cmd->d.set.d.text_font.name_dyn;
                     if (!xft_font_set(&ctx->dc, font, &CURR_TC(ctx).text_font)) {
-                        msg_to_show = str_new("invalid font name: '%s'", font);
+                        queue_show_message(ctx, str_new("invalid font name: '%s'", font));
                     }
                 } break;
                 case ClCDS_Inp: {
                     char const* path = cl_cmd->d.set.d.inp.path_dyn;
                     ioctx_set(&ctx->inp, path);
-                    msg_to_show = str_new("inp set to '%s'", ioctx_as_str(&ctx->inp));
+                    queue_show_message(ctx, str_new("inp set to '%s'", ioctx_as_str(&ctx->inp)));
                 } break;
                 case ClCDS_Out: {
                     char const* path = cl_cmd->d.set.d.out.path_dyn;
                     ioctx_set(&ctx->out, path);
-                    msg_to_show = str_new("out set to '%s'", ioctx_as_str(&ctx->out));
+                    queue_show_message(ctx, str_new("out set to '%s'", ioctx_as_str(&ctx->out)));
                 } break;
                 case ClCDS_PngCompression: {
                     ctx->input.png_compression_level = cl_cmd->d.set.d.png_cpr.compression;
@@ -2039,10 +2030,10 @@ ClCPrcResult cl_cmd_process(struct Ctx* ctx, struct ClCommand const* cl_cmd) {
                         if (cl_cmd->d.set.d.spacing.val >= 0.0) {
                             CURR_TC(ctx).d.drawer.spacing = cl_cmd->d.set.d.spacing.val;
                         } else {
-                            msg_to_show = str_new("spacing must be >= 0.0");
+                            queue_show_message(ctx, str_new("spacing must be >= 0.0"));
                         }
                     } else {
-                        msg_to_show = str_new("wrong tool to set spacing");
+                        queue_show_message(ctx, str_new("wrong tool to set spacing"));
                     }
                 } break;
                 case ClCDS_Hardness: {
@@ -2050,10 +2041,10 @@ ClCPrcResult cl_cmd_process(struct Ctx* ctx, struct ClCommand const* cl_cmd) {
                         if (BETWEEN(cl_cmd->d.set.d.hardness.val, 0.0, 1.0)) {
                             CURR_TC(ctx).d.drawer.hardness = cl_cmd->d.set.d.hardness.val;
                         } else {
-                            msg_to_show = str_new("hardness must be in [0.0 .. 1.0]");
+                            queue_show_message(ctx, str_new("hardness must be in [0.0 .. 1.0]"));
                         }
                     } else {
-                        msg_to_show = str_new("wrong tool to set hardness");
+                        queue_show_message(ctx, str_new("wrong tool to set hardness"));
                     }
                 } break;
                 case ClCDSTag_Invalid:
@@ -2061,10 +2052,10 @@ ClCPrcResult cl_cmd_process(struct Ctx* ctx, struct ClCommand const* cl_cmd) {
             }
         } break;
         case ClC_Echo: {
-            msg_to_show = str_new("%s", cl_cmd->d.echo.msg_dyn);
+            queue_show_message(ctx, str_new("%s", cl_cmd->d.echo.msg_dyn));
         } break;
         case ClC_Exit: {
-            result |= ClCPrc_Exit;
+            queue_quit(ctx);
         } break;
         case ClC_W:
         case ClC_WQ: {
@@ -2072,21 +2063,23 @@ ClCPrcResult cl_cmd_process(struct Ctx* ctx, struct ClCommand const* cl_cmd) {
                 enum ImageType const type = IMT_Png;  // FIXME pass actual filetype
                 if (write_io(&ctx->dc, &ctx->input, type, &ctx->out)) {
                     if (cl_cmd->t == ClC_WQ) {
-                        result |= ClCPrc_Exit;
+                        queue_quit(ctx);
                     } else {
-                        msg_to_show = str_new("image saved to '%s'", ioctx_as_str(&ctx->out));
+                        queue_show_message(ctx, str_new("image saved to '%s'", ioctx_as_str(&ctx->out)));
                     }
                 } else {
-                    msg_to_show = str_new("failed save image to '%s'", ioctx_as_str(&ctx->out));
+                    queue_show_message(ctx, str_new("failed save image to '%s'", ioctx_as_str(&ctx->out)));
                 }
             } else {
-                msg_to_show =
-                    str_new("can't save: no path provided (use '%s' command to pass path)", cl_cmd_to_string(ClC_Save));
+                queue_show_message(
+                    ctx,
+                    str_new("can't save: no path provided (use '%s' command to pass path)", cl_cmd_to_string(ClC_Save))
+                );
             }
         } break;
         case ClC_Save: {
             if (!cl_cmd->d.save.path_dyn && ctx->out.t == IO_None) {
-                msg_to_show = str_new("can't save: no path provided");
+                queue_show_message(ctx, str_new("can't save: no path provided"));
             } else {
                 struct IOCtx ioctx =
                     cl_cmd->d.save.path_dyn ? ioctx_new(cl_cmd->d.save.path_dyn) : ioctx_copy(&ctx->out);
@@ -2095,11 +2088,14 @@ ClCPrcResult cl_cmd_process(struct Ctx* ctx, struct ClCommand const* cl_cmd) {
                     show_message(ctx, save_msg);
                     str_free(&save_msg);
                 }
-                msg_to_show = str_new(
-                    write_io(&ctx->dc, &ctx->input, cl_save_type_to_image_type(cl_cmd->d.save.im_type), &ioctx)
-                        ? "image saved to '%s'"
-                        : "failed save image to '%s'",
-                    ioctx_as_str(&ioctx)
+                queue_show_message(
+                    ctx,
+                    str_new(
+                        write_io(&ctx->dc, &ctx->input, cl_save_type_to_image_type(cl_cmd->d.save.im_type), &ioctx)
+                            ? "image saved to '%s'"
+                            : "failed save image to '%s'",
+                        ioctx_as_str(&ioctx)
+                    )
                 );
                 ioctx_free(&ioctx);
             }
@@ -2114,19 +2110,17 @@ ClCPrcResult cl_cmd_process(struct Ctx* ctx, struct ClCommand const* cl_cmd) {
 
             if (canvas_load(ctx, &im)) {
                 history_forward(ctx, to_push);
-                msg_to_show = str_new("image_loaded from '%s'", ioctx_as_str(&ioctx));
+                queue_show_message(ctx, str_new("image_loaded from '%s'", ioctx_as_str(&ioctx)));
             } else {
                 image_free(&im);
                 history_free(&to_push);
-                msg_to_show = str_new("failed load image from '%s'", ioctx_as_str(&ioctx));
+                queue_show_message(ctx, str_new("failed load image from '%s'", ioctx_as_str(&ioctx)));
             }
             ioctx_free(&ioctx);
         } break;
         case ClCTag_Invalid:
         case ClCTag_Count: assert(!"invalid enum value");
     }
-    result |= msg_to_show ? ClCPrc_Msg : 0;
-    return (ClCPrcResult) {.flags = result, .msg_dyn = msg_to_show};
 }
 
 static ClCPrsResult cl_cmd_parse_helper(__attribute__((unused)) struct Ctx* ctx, char* cl) {
@@ -4998,6 +4992,15 @@ Bool ipc_init(struct IpcCtx* ipc_ctx, const sd_bus_vtable* vtable, void* ctx) {
     return True;
 }
 
+static void queue_quit(struct Ctx* ctx) {
+    ctx->event_loop_result.do_quit = True;
+}
+
+static void queue_show_message(struct Ctx* ctx, char* msg_dyn) {
+    str_free(&ctx->event_loop_result.do_show_message_dyn);
+    ctx->event_loop_result.do_show_message_dyn = msg_dyn;
+}
+
 static int ipc_method_set_mode(sd_bus_message* m, void* userdata, sd_bus_error* ret_error) {
     struct Ctx* ctx = userdata;
 
@@ -5026,6 +5029,14 @@ static int ipc_method_set_mode(sd_bus_message* m, void* userdata, sd_bus_error* 
 
     input_mode_set(ctx, tag);
     update_screen(ctx, PNIL, False);
+
+    return sd_bus_reply_method_return(m, "");
+}
+
+static int ipc_method_quit(sd_bus_message* m, void* userdata, __attribute__((unused)) sd_bus_error* ret_error) {
+    struct Ctx* ctx = userdata;
+
+    queue_quit(ctx);
 
     return sd_bus_reply_method_return(m, "");
 }
@@ -5111,6 +5122,7 @@ void setup(Display* dp, struct Ctx* ctx) {
             SD_BUS_VTABLE_START(0),
 
             SD_BUS_METHOD("SetMode", "s", "", ipc_method_set_mode, 0),
+            SD_BUS_METHOD("Quit", "", "", ipc_method_quit, 0),
 
             SD_BUS_VTABLE_END
         };
@@ -5379,7 +5391,7 @@ static int bus_timeout_ms(sd_bus* bus, int* timeout_ms) {
 }
 
 void run(struct Ctx* ctx) {
-    static HdlrResult (*const handlers[LASTEvent])(struct Ctx*, XEvent*) = {
+    static void (*const handlers[LASTEvent])(struct Ctx*, XEvent*) = {
         [KeyPress] = &key_press_hdlr,
         [ButtonPress] = &button_press_hdlr,
         [ButtonRelease] = &button_release_hdlr,
@@ -5398,11 +5410,9 @@ void run(struct Ctx* ctx) {
     const int x_fd = ConnectionNumber(dpy);
     sd_bus* bus = ctx->ipc_ctx.bus;
 
-    HdlrResult running = HR_Ok;
-
     XSync(dpy, False);
 
-    while (running != HR_Quit) {
+    while (!ctx->event_loop_result.do_quit) {
         if (bus != NULL) {
             int r = 0;
             while ((r = sd_bus_process(bus, NULL)) > 0) {
@@ -5415,7 +5425,7 @@ void run(struct Ctx* ctx) {
             }
         }
 
-        for (int i = 0; i < 64 && XEventsQueued(dpy, QueuedAlready) > 0; ++i) {
+        for (int i = 0; i < 64 && !ctx->event_loop_result.do_quit && XEventsQueued(dpy, QueuedAlready) > 0; ++i) {
             XEvent event;
             XNextEvent(dpy, &event);
 
@@ -5424,15 +5434,19 @@ void run(struct Ctx* ctx) {
             }
 
             if ((unsigned)event.type < LASTEvent && handlers[event.type]) {
-                running = handlers[event.type](ctx, &event);
-            }
-
-            if (running == HR_Quit) {
-                break;
+                handlers[event.type](ctx, &event);
             }
         }
 
-        if (running == HR_Quit) {
+        if (ctx->event_loop_result.do_show_message_dyn != NULL) {
+            show_message(ctx, ctx->event_loop_result.do_show_message_dyn);
+            str_free(&ctx->event_loop_result.do_show_message_dyn);
+        }
+
+        if (ctx->event_loop_result.do_quit) {
+            if (bus != NULL) {
+                (void)sd_bus_flush(bus);
+            }
             break;
         }
 
@@ -5491,7 +5505,7 @@ void run(struct Ctx* ctx) {
     }
 }
 
-HdlrResult button_press_hdlr(struct Ctx* ctx, XEvent* event) {
+void button_press_hdlr(struct Ctx* ctx, XEvent* event) {
     XButtonPressedEvent* e = (XButtonPressedEvent*)event;
     struct ToolCtx* tc = &CURR_TC(ctx);
     struct Input* inp = &ctx->input;
@@ -5521,11 +5535,9 @@ HdlrResult button_press_hdlr(struct Ctx* ctx, XEvent* event) {
         .btn = button,
         .pos = pt_from_scr_to_cv_xy(&ctx->dc, e->x, e->y),
     };
-
-    return HR_Ok;
 }
 
-HdlrResult button_release_hdlr(struct Ctx* ctx, XEvent* event) {
+void button_release_hdlr(struct Ctx* ctx, XEvent* event) {
     XButtonReleasedEvent* e = (XButtonReleasedEvent*)event;
     struct ToolCtx* tc = &CURR_TC(ctx);
     struct DrawCtx* dc = &ctx->dc;
@@ -5580,19 +5592,14 @@ HdlrResult button_release_hdlr(struct Ctx* ctx, XEvent* event) {
 
     sel_circ_free_and_hide(&ctx->sc);
     update_screen(ctx, (Pt) {e->x, e->y}, False);
-
-    return HR_Ok;
 }
 
-HdlrResult destroy_notify_hdlr(__attribute__((unused)) struct Ctx* ctx, __attribute__((unused)) XEvent* event) {
-    return HR_Ok;
-}
+void destroy_notify_hdlr(__attribute__((unused)) struct Ctx* ctx, __attribute__((unused)) XEvent* event) {}
 
-HdlrResult expose_hdlr(struct Ctx* ctx, XEvent* event) {
+void expose_hdlr(struct Ctx* ctx, XEvent* event) {
     XExposeEvent* e = (XExposeEvent*)event;
 
     update_screen(ctx, (Pt) {e->x, e->y}, False);
-    return HR_Ok;
 }
 
 static void to_next_input_digit(struct Input* input, Bool is_increment) {
@@ -5608,17 +5615,14 @@ static void to_next_input_digit(struct Input* input, Bool is_increment) {
     }
 }
 
-HdlrResult key_press_hdlr(struct Ctx* ctx, XEvent* event) {
-    // FIXME repeated assignments will cause memory leaks
-    char* cl_msg_to_show = NULL;
-
+void key_press_hdlr(struct Ctx* ctx, XEvent* event) {
     struct Input* inp = &ctx->input;
     struct InputMode* mode = &inp->mode;
     struct DrawCtx* dc = &ctx->dc;
 
     XKeyPressedEvent e = event->xkey;
     if (e.type == KeyRelease) {
-        return HR_Ok;
+        return;
     }
 
     Status lookup_status = 0;
@@ -5703,47 +5707,48 @@ HdlrResult key_press_hdlr(struct Ctx* ctx, XEvent* event) {
             input_mode_set(ctx, InputT_Interact);
             ClCPrsResult parse_res = cl_cmd_parse(ctx, cmd_dyn);
             str_free(&cmd_dyn);
-            Bool is_exit = False;
             switch (parse_res.t) {
                 case ClCPrs_Ok: {
                     struct ClCommand* cmd = &parse_res.d.ok;
-                    ClCPrcResult proc_res = cl_cmd_process(ctx, cmd);
-                    if (proc_res.flags & ClCPrc_Msg) {
-                        // XXX double memory allocation
-                        cl_msg_to_show = str_new(proc_res.msg_dyn);
-                        str_free(&proc_res.msg_dyn);  // XXX member free
-                    }
-                    is_exit = (Bool)(proc_res.flags & ClCPrc_Exit);
+                    cl_cmd_process(ctx, cmd);
                 } break;
                 case ClCPrs_ENoArg: {
                     if (parse_res.d.noarg.context_optdyn) {
-                        cl_msg_to_show = str_new(
-                            "provide %s to '%s' command",
-                            parse_res.d.noarg.arg_desc_dyn,
-                            parse_res.d.noarg.context_optdyn
+                        queue_show_message(
+                            ctx,
+                            str_new(
+                                "provide %s to '%s' command",
+                                parse_res.d.noarg.arg_desc_dyn,
+                                parse_res.d.noarg.context_optdyn
+                            )
                         );
                     } else {
-                        cl_msg_to_show = str_new("provide %s", parse_res.d.noarg.arg_desc_dyn);
+                        queue_show_message(ctx, str_new("provide %s", parse_res.d.noarg.arg_desc_dyn));
                     }
                 } break;
                 case ClCPrs_EInvArg: {
                     if (parse_res.d.invarg.context_optdyn) {
-                        cl_msg_to_show = str_new(
-                            "%s: invalid arg '%s': %s",
-                            parse_res.d.invarg.context_optdyn,
-                            parse_res.d.invarg.arg_dyn,
-                            parse_res.d.invarg.error_dyn
+                        queue_show_message(
+                            ctx,
+                            str_new(
+                                "%s: invalid arg '%s': %s",
+                                parse_res.d.invarg.context_optdyn,
+                                parse_res.d.invarg.arg_dyn,
+                                parse_res.d.invarg.error_dyn
+                            )
                         );
                     } else {
-                        cl_msg_to_show =
-                            str_new("invalid arg '%s': %s", parse_res.d.invarg.arg_dyn, parse_res.d.invarg.error_dyn);
+                        queue_show_message(
+                            ctx,
+                            str_new("invalid arg '%s': %s", parse_res.d.invarg.arg_dyn, parse_res.d.invarg.error_dyn)
+                        );
                     }
                 } break;
             }
 
             cl_cmd_parse_res_free(&parse_res);
-            if (is_exit) {
-                return HR_Quit;
+            if (ctx->event_loop_result.do_quit) {
+                return;
             }
         } else if (KEY_EQ(curr, KEY_CL_REQ_COMPLT) && !cl->compls_arr) {
             cl_compls_new(cl);
@@ -5855,7 +5860,8 @@ HdlrResult key_press_hdlr(struct Ctx* ctx, XEvent* event) {
         to_next_input_digit(&ctx->input, False);
     }
     if (CAN_ACTION(inp, curr, ANY_MODE, ACT_EXIT)) {
-        return HR_Quit;
+        queue_quit(ctx);
+        return;
     }
     if (CAN_ACTION(inp, curr, MF_Int | MF_Color, ACT_NEXT_COLOR)) {
         u32 const curr_col = CURR_TC(ctx).curr_col;
@@ -5876,9 +5882,9 @@ HdlrResult key_press_hdlr(struct Ctx* ctx, XEvent* event) {
             str_free(&save_msg);
         }
         if (write_io(&ctx->dc, inp, ctx->dc.cv.type, ioctx)) {
-            cl_msg_to_show = str_new("changes saved");
+            queue_show_message(ctx, str_new("changes saved"));
         } else {
-            cl_msg_to_show = str_new("failed to save changes");
+            queue_show_message(ctx, str_new("failed to save changes"));
         }
     }
 
@@ -5911,20 +5917,13 @@ HdlrResult key_press_hdlr(struct Ctx* ctx, XEvent* event) {
 
     // FIXME extra updates on invalid events
     update_screen(ctx, (Pt) {e.x, e.y}, False);
-    if (cl_msg_to_show) {
-        show_message(ctx, cl_msg_to_show);
-        str_free(&cl_msg_to_show);
-    }
-
-    return HR_Ok;
 }
 
-HdlrResult mapping_notify_hdlr(__attribute__((unused)) struct Ctx* ctx, XEvent* event) {
+void mapping_notify_hdlr(__attribute__((unused)) struct Ctx* ctx, XEvent* event) {
     XRefreshKeyboardMapping(&event->xmapping);
-    return HR_Ok;
 }
 
-HdlrResult motion_notify_hdlr(struct Ctx* ctx, XEvent* event) {
+void motion_notify_hdlr(struct Ctx* ctx, XEvent* event) {
     XMotionEvent* e = (XMotionEvent*)event;
     struct ToolCtx* tc = &CURR_TC(ctx);
     struct Input* inp = &ctx->input;
@@ -6045,17 +6044,15 @@ HdlrResult motion_notify_hdlr(struct Ctx* ctx, XEvent* event) {
 
     inp->prev_c.x = e->x;
     inp->prev_c.y = e->y;
-
-    return HR_Ok;
 }
 
-HdlrResult configure_notify_hdlr(struct Ctx* ctx, XEvent* event) {
+void configure_notify_hdlr(struct Ctx* ctx, XEvent* event) {
     XConfigureEvent const e = event->xconfigure;
     struct DrawCtx* dc = &ctx->dc;
 
     if ((i32)dc->width == e.width && (i32)dc->height == e.height) {
         // configure notify calls on move events too
-        return HR_Ok;
+        return;
     }
 
     dc->width = e.width;
@@ -6071,16 +6068,14 @@ HdlrResult configure_notify_hdlr(struct Ctx* ctx, XEvent* event) {
         dc->cv.scroll.x = (clientarea.x - cv_size.x) / 2.0;
         dc->cv.scroll.y = (clientarea.y - cv_size.y) / 2.0;
     }
-
-    return HR_Ok;
 }
 
-HdlrResult selection_request_hdlr(struct Ctx* ctx, XEvent* event) {
+void selection_request_hdlr(struct Ctx* ctx, XEvent* event) {
     XSelectionRequestEvent request = event->xselectionrequest;
 
     if (XGetSelectionOwner(ctx->dc.dp, atoms[A_Clipboard]) != ctx->dc.window || request.selection != atoms[A_Clipboard]
         || request.property == None) {
-        return HR_Ok;
+        return;
     }
 
     if (request.target == atoms[A_Targets]) {
@@ -6099,7 +6094,7 @@ HdlrResult selection_request_hdlr(struct Ctx* ctx, XEvent* event) {
         i32 const width = ctx->sel_buf.im->width;
         i32 const height = ctx->sel_buf.im->height;
         if (width <= 0 || height <= 0) {
-            return HR_Ok;
+            return;
         }
         u8* rgb_dyn = ximage_to_rgb(ctx->sel_buf.im, False);
         i32 png_data_size = NIL;
@@ -6138,8 +6133,6 @@ HdlrResult selection_request_hdlr(struct Ctx* ctx, XEvent* event) {
         .time = request.time,
     };
     XSendEvent(ctx->dc.dp, request.requestor, 0, 0, (XEvent*)&sendEvent);
-
-    return HR_Ok;
 }
 
 static void copy_image_to_transform_mode(struct Ctx* ctx, XImage* im) {
@@ -6152,14 +6145,14 @@ static void copy_image_to_transform_mode(struct Ctx* ctx, XImage* im) {
     input_mode_set(ctx, InputT_Transform);
 }
 
-HdlrResult selection_notify_hdlr(struct Ctx* ctx, XEvent* event) {
+void selection_notify_hdlr(struct Ctx* ctx, XEvent* event) {
     struct DrawCtx* dc = &ctx->dc;
     struct ToolCtx* tc = &CURR_TC(ctx);
 
     XSelectionEvent e = event->xselection;
 
     if (e.requestor != dc->window || e.property == None) {
-        return HR_Ok;
+        return;
     }
 
     Atom actual_type = 0;
@@ -6190,7 +6183,7 @@ HdlrResult selection_notify_hdlr(struct Ctx* ctx, XEvent* event) {
             update_screen(ctx, PNIL, False);
             XDestroyImage(im);
         } else {
-            show_message(ctx, "failed to parse pasted image");
+            queue_show_message(ctx, str_new("failed to parse pasted image"));
         }
         XDeleteProperty(dc->dp, e.requestor, e.property);
     } else if (e.target == atoms[A_TextUriList]) {
@@ -6217,7 +6210,7 @@ HdlrResult selection_notify_hdlr(struct Ctx* ctx, XEvent* event) {
             update_screen(ctx, PNIL, False);
             XDestroyImage(im);
         } else {
-            show_message(ctx, "failed to parse dragged image");
+            queue_show_message(ctx, str_new("failed to parse dragged image"));
         }
         XDeleteProperty(dc->dp, e.requestor, e.property);
     } else if (e.target == atoms[A_Utf8string]) {
@@ -6235,7 +6228,7 @@ HdlrResult selection_notify_hdlr(struct Ctx* ctx, XEvent* event) {
                     if (argb_from_hex_col((char*)data_xdyn, tc_curr_col(tc))) {
                         update_statusline(ctx);
                     } else {
-                        show_message(ctx, "unexpected color format");
+                        queue_show_message(ctx, str_new("unexpected color format"));
                     }
                 }
             } break;
@@ -6263,11 +6256,9 @@ HdlrResult selection_notify_hdlr(struct Ctx* ctx, XEvent* event) {
     if (data_xdyn) {
         XFree(data_xdyn);
     }
-
-    return HR_Ok;
 }
 
-HdlrResult client_message_hdlr(struct Ctx* ctx, XEvent* event) {
+void client_message_hdlr(struct Ctx* ctx, XEvent* event) {
     struct DrawCtx* dc = &ctx->dc;
     XClientMessageEvent* e = (XClientMessageEvent*)event;
     enum InputTag mode = ctx->input.mode.t;
@@ -6301,20 +6292,20 @@ HdlrResult client_message_hdlr(struct Ctx* ctx, XEvent* event) {
         );
     } else if (e->message_type == atoms[A_WmProtocols]) {
         if ((Atom)e->data.l[0] == atoms[A_WmDeleteWindow]) {
-            return HR_Quit;
+            queue_quit(ctx);
+            return;
         }
 
         if ((Atom)e->data.l[0] == atoms[A_NetWmSyncRequest]) {
             ctx->xsync.last_request_value = (XSyncValue) {.lo = e->data.l[2], .hi = (i32)e->data.l[3]};
-            return HR_Ok;
+            return;
         }
     }
-
-    return HR_Ok;
 }
 
 void cleanup(struct Ctx* ctx) {
     /* IPC */ { ipc_free(&ctx->ipc_ctx); }
+    /* event loop result */ { str_free(&ctx->event_loop_result.do_show_message_dyn); }
     /* global */ {
         for (u32 i = 0; i < I_Last; ++i) {
             if (images[i] != NULL) {
