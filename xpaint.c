@@ -1193,12 +1193,16 @@ char* path_expand_home(char const* path) {
 }
 
 Rect rect_bound(Rect a, Rect bound) {
-    return (Rect) {
+    Rect const result = {
         .l = MAX(a.l, bound.l),
         .t = MAX(a.t, bound.t),
         .r = MIN(a.r, bound.r),
         .b = MIN(a.b, bound.b),
     };
+    if (result.l > result.r || result.t > result.b) {
+        return RNIL;
+    }
+    return result;
 }
 
 Rect rect_expand(Rect a, Rect b) {
@@ -3604,11 +3608,10 @@ Rect canvas_text(struct DrawCtx* dc, XImage* im, Pt lt_c, XftFont* font, argb co
     XftDrawRect(d, &transp, 0, 0, text_dims.x, text_dims.y);
     // x, y == left-baseline
     XftDrawStringUtf8(d, &color, font, 0, font->height - font->descent, (FcChar8*)text, (i32)text_len);
-    damage = rect_expand(damage, text_rect);
 
     /* apply pixmap with text on input image */ {
         XImage* image = XGetImage(dc->dp, pm, 0, 0, text_dims.x, text_dims.y, AllPlanes, ZPixmap);
-        canvas_copy_region(im, image, (Pt) {0, 0}, text_dims, (Pt) {text_rect.l, text_rect.t});
+        damage = canvas_copy_region(im, image, (Pt) {0, 0}, text_dims, (Pt) {text_rect.l, text_rect.t});
         XDestroyImage(image);
     }
 
@@ -3624,6 +3627,9 @@ Rect canvas_dash_rect(XImage* im, Pt c, Pt dims, u32 w, u32 dash_w, argb col1, a
     Rect damage = RNIL;
 
     Rect const rect = rect_bound((Rect) {c.x, c.y, c.x + dims.x, c.y + dims.y}, ximage_rect(im));
+    if (IS_RNIL(rect)) {
+        return RNIL;
+    }
     Pt corners[4] = {0};
     rect_corners(rect, corners);
 
@@ -4078,12 +4084,7 @@ Rect canvas_apply_drawer(XImage* im, struct DrawerData data, u32 line_w, argb co
     canvas_apply_brush(im, brush_in_out->data, brush_dims, lt);
 
     // inclusive
-    return (Rect) {
-        CLAMP(lt.x, 0, im->width - 1),
-        CLAMP(lt.y, 0, im->height - 1),
-        CLAMP(lt.x + brush_dims.x, 0, im->width - 1),
-        CLAMP(lt.y + brush_dims.y, 0, im->height - 1),
-    };
+    return rect_bound((Rect) {lt.x, lt.y, lt.x + brush_dims.x - 1, lt.y + brush_dims.y - 1}, ximage_rect(im));
 }
 
 Rect canvas_copy_region(XImage* dest, XImage* src, Pt from, Pt dims, Pt to) {
@@ -4111,12 +4112,13 @@ Rect canvas_copy_region(XImage* dest, XImage* src, Pt from, Pt dims, Pt to) {
     }
 
     free(region_dyn);
-    return (Rect) {
+    Rect const damage = {
         MAX(0, to.x),
         MAX(0, to.y),
         MIN(dest->width - 1, to.x + dims.x - 1),
         MIN(dest->height - 1, to.y + dims.y - 1),
     };
+    return is_valid_rect(damage) ? damage : RNIL;
 }
 
 void canvas_fill(XImage* im, argb col) {
@@ -5041,7 +5043,12 @@ int ipc_method_set_mode(sd_bus_message* m, void* userdata, sd_bus_error* ret_err
         return r;
     }
 
-    enum InputTag mode = input_tag_from_string(mode_str);
+    char* mode_upper = str_new("%s", mode_str);
+    for (char* p = mode_upper; *p; ++p) {
+        *p = (char)toupper((unsigned char)*p);
+    }
+    enum InputTag mode = input_tag_from_string(mode_upper);
+    str_free(&mode_upper);
     if (mode == InputTag_Invalid) {
         char* valid_modes = str_new("");
         for (i32 i = 0; i < InputTag_Count; ++i) {
