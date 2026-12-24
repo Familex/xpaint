@@ -120,13 +120,50 @@ enum { NO_MODE = 0 };
 #define COL_FG(p_dc, p_sc) ((p_dc)->schemes_dyn[(p_sc)].fg.pixel | 0xFF000000)
 #define COL_BG(p_dc, p_sc) ((p_dc)->schemes_dyn[(p_sc)].bg.pixel | 0xFF000000)
 #define OVERLAY_TRANSFORM(p_mode) \
-    ((p_mode)->t != InputT_Transform ? TRANSFORM_DEFAULT : trans_add((p_mode)->d.trans.curr, (p_mode)->d.trans.acc))
+    ((p_mode)->t != InputTag_Transform ? TRANSFORM_DEFAULT : trans_add((p_mode)->d.trans.curr, (p_mode)->d.trans.acc))
 #define ZOOM_C(p_dc)             (pow(CANVAS_ZOOM_SPEED, (double)(p_dc)->cv.zoom))
 #define TRANSFORM_DEFAULT        ((Transform) {.scale = {1.0, 1.0}})
 #define BTN_EQ(p_btn, p_btn_arr) ((btn_eq_impl((p_btn), (p_btn_arr), (LENGTH((p_btn_arr))))))
 #define KEY_EQ(p_key, p_key_arr) ((key_eq_impl((p_key), (p_key_arr), (LENGTH((p_key_arr))))))
 #define CAN_ACTION(p_input, p_key, p_mode, p_arr) \
     can_action_impl((p_input), (p_key), (p_mode), (p_arr), (LENGTH((p_arr))))
+
+// Enum boilerplate things
+#define ENUM_DECL_HELPER(p_tag, p_str) p_tag,
+#define TO_STRING_CASE(tag, str) \
+    case tag: return str;
+#define STRING_TO_ENUM_ENTRY(tag, str) {str, tag},
+#define DEFINE_ENUM_WITH_STRING_CONVERSIONS(p_type, p_name, p_FOREACH) \
+    /* Declare enum */ \
+    enum p_type { p_type##_Invalid = -1, p_FOREACH(ENUM_DECL_HELPER) p_type##_Count }; \
+    /* Declare *_to_string */ \
+    const char* p_name##_to_string(enum p_type v) { \
+        switch (v) { \
+        p_FOREACH(TO_STRING_CASE) case p_type##_Count: \
+        case p_type##_Invalid: break; \
+        } \
+        return "<unknown " #p_type ">"; \
+    } \
+    /* Declare *_from_string */ \
+    enum p_type p_name##_from_string(const char* s) { \
+        static const struct { \
+            const char* name; \
+            enum p_type val; \
+        } _map[] = {p_FOREACH(STRING_TO_ENUM_ENTRY)}; \
+        for (size_t i = 0; i < LENGTH(_map); ++i) { \
+            if (strcmp(s, _map[i].name) == 0) \
+                return _map[i].val; \
+        } \
+        return (enum p_type)(p_type##_Invalid); /* NOLINT(bugprone-macro-parentheses) */ \
+    }
+
+#define FOREACH_InputTag(X) \
+    X(InputTag_Interact, "INT") \
+    X(InputTag_Color, "COL") \
+    X(InputTag_Console, "CMD") \
+    X(InputTag_Transform, "TFM") \
+    X(InputTag_Text, "TXT")
+DEFINE_ENUM_WITH_STRING_CONVERSIONS(InputTag, input_tag, FOREACH_InputTag)
 
 typedef u32 argb;
 
@@ -345,13 +382,7 @@ struct Ctx {
         Rect redraw_track[2];
 
         struct InputMode {
-            enum InputTag {
-                InputT_Interact,
-                InputT_Color,
-                InputT_Console,
-                InputT_Transform,
-                InputT_Text,
-            } t;
+            enum InputTag t;
             union {
                 struct InputColorData {
                     u32 current_digit;
@@ -499,34 +530,6 @@ struct Ctx {
         char* do_show_message_dyn;
     } event_loop_result;
 };
-
-#define ENUM_DECL_HELPER(p_tag, p_str) p_tag,
-#define TO_STRING_CASE(tag, str) \
-    case tag: return str;
-#define STRING_TO_ENUM_ENTRY(tag, str) {str, tag},
-#define DEFINE_ENUM_WITH_STRING_CONVERSIONS(p_type, p_name, p_FOREACH) \
-    /* Declare enum */ \
-    enum p_type { p_type##_Invalid = -1, p_FOREACH(ENUM_DECL_HELPER) p_type##_Count }; \
-    /* Declare *_to_string */ \
-    const char* p_name##_to_string(enum p_type v) { \
-        switch (v) { \
-        p_FOREACH(TO_STRING_CASE) case p_type##_Count: \
-        case p_type##_Invalid: break; \
-        } \
-        return "<unknown " #p_type ">"; \
-    } \
-    /* Declare *_from_string */ \
-    enum p_type p_name##_from_string(const char* s) { \
-        static const struct { \
-            const char* name; \
-            enum p_type val; \
-        } _map[] = {p_FOREACH(STRING_TO_ENUM_ENTRY)}; \
-        for (size_t i = 0; i < LENGTH(_map); ++i) { \
-            if (strcmp(s, _map[i].name) == 0) \
-                return _map[i].val; \
-        } \
-        return (enum p_type)(p_type##_Invalid); /* NOLINT(bugprone-macro-parentheses) */ \
-    }
 
 #define FOREACH_ClCTag(X) \
     X(ClC_Echo, "echo") \
@@ -735,7 +738,6 @@ static Bool cl_pop(struct InputConsoleData* cl, Bool force_no_compls);
 static void input_set_damage(struct Input* inp, Rect damage);
 static void input_mode_set(struct Ctx* ctx, enum InputTag mode_tag);
 static void input_mode_free(struct InputMode* input_mode);
-static char const* input_mode_as_str(enum InputTag mode_tag);
 static void input_free(struct Input* input);
 static InputModeFlags input_mode_to_flag(enum InputTag mode);
 
@@ -865,7 +867,10 @@ static int trigger_clipboard_paste(struct DrawCtx* dc, Atom selection_target);
 
 static void ipc_free(struct IpcCtx* ipc_ctx);
 static Bool ipc_init(struct IpcCtx* ipc_ctx, const sd_bus_vtable* vtable, void* ctx);
+static int ipc_method_list_modes(sd_bus_message* m, void* userdata, sd_bus_error* ret_error);
 static int ipc_method_set_mode(sd_bus_message* m, void* userdata, sd_bus_error* ret_error);
+static int ipc_message_send_key(sd_bus_message* m, void* userdata, sd_bus_error* ret_error);
+static int ipc_method_quit(sd_bus_message* m, void* userdata, __attribute__((unused)) sd_bus_error* ret_error);
 
 static struct Ctx ctx_init(Display* dp);
 static void xextinit(Display* dp);
@@ -1233,7 +1238,7 @@ Transform trans_add(Transform a, Transform b) {
 }
 
 XTransform xtrans_overlay_transform_mode(struct Input const* input) {
-    if (input->mode.t != InputT_Transform) {
+    if (input->mode.t != InputTag_Transform) {
         return xtrans_from_trans(TRANSFORM_DEFAULT);
     }
 
@@ -2726,7 +2731,7 @@ void input_mode_set(struct Ctx* ctx, enum InputTag const mode_tag) {
     struct ToolCtx* tc = &CURR_TC(ctx);
 
     switch (inp->mode.t) {
-        case InputT_Transform: {
+        case InputTag_Transform: {
             struct InputOverlay transformed = get_transformed_overlay(dc, inp);
 
             if (!IS_RNIL(transformed.rect)) {
@@ -2747,21 +2752,24 @@ void input_mode_set(struct Ctx* ctx, enum InputTag const mode_tag) {
     inp->mode.t = mode_tag;
 
     switch (inp->mode.t) {
-        case InputT_Color: inp->mode.d.col = (struct InputColorData) {.current_digit = 0}; break;
-        case InputT_Console: {
+        case InputTag_Invalid:
+        case InputTag_Count: break;
+
+        case InputTag_Color: inp->mode.d.col = (struct InputColorData) {.current_digit = 0}; break;
+        case InputTag_Console: {
             inp->mode.d.cl = (struct InputConsoleData) {0};
             if (CONSOLE_AUTO_COMPLETIONS) {
                 cl_compls_new(&inp->mode.d.cl);
             }
         } break;
-        case InputT_Interact: break;
-        case InputT_Transform:
+        case InputTag_Interact: break;
+        case InputTag_Transform:
             inp->mode.d.trans = (struct InputTransformData) {
                 .acc = TRANSFORM_DEFAULT,
                 .curr = TRANSFORM_DEFAULT,
             };
             break;
-        case InputT_Text:
+        case InputTag_Text:
             if (tc->t == Tool_Text) {
                 inp->mode.d.text = (struct InputTextData) {.tool_data = tc->d.text};
             } else {
@@ -2773,21 +2781,10 @@ void input_mode_set(struct Ctx* ctx, enum InputTag const mode_tag) {
 
 void input_mode_free(struct InputMode* input_mode) {
     switch (input_mode->t) {
-        case InputT_Console: cl_free(&input_mode->d.cl); break;
-        case InputT_Text: arrfree(input_mode->d.text.textarr); break;
+        case InputTag_Console: cl_free(&input_mode->d.cl); break;
+        case InputTag_Text: arrfree(input_mode->d.text.textarr); break;
         default: break;
     }
-}
-
-char const* input_mode_as_str(enum InputTag mode_tag) {
-    switch (mode_tag) {
-        case InputT_Interact: return "INT";
-        case InputT_Color: return "COL";
-        case InputT_Console: return "CMD";
-        case InputT_Transform: return "TFM";
-        case InputT_Text: return "TXT";
-    }
-    return "???";
 }
 
 void input_free(struct Input* input) {
@@ -2797,19 +2794,22 @@ void input_free(struct Input* input) {
 
 InputModeFlags input_mode_to_flag(enum InputTag mode) {
     switch (mode) {
-        case InputT_Interact: return MF_Int;
-        case InputT_Color: return MF_Color;
-        case InputT_Transform: return MF_Trans;
+        case InputTag_Interact: return MF_Int;
+        case InputTag_Color: return MF_Color;
+        case InputTag_Transform: return MF_Trans;
+        // Invalid modes
+        case InputTag_Invalid:
+        case InputTag_Count:
         // managed manually, don't have mode flag
-        case InputT_Console:
-        case InputT_Text: return 0;
+        case InputTag_Console:
+        case InputTag_Text: return 0;
     }
     UNREACHABLE();
     return 0;
 }
 
 void text_mode_push(struct Ctx* ctx, char c) {
-    if (ctx->input.mode.t != InputT_Text) {
+    if (ctx->input.mode.t != InputTag_Text) {
         return;
     }
 
@@ -2820,7 +2820,7 @@ void text_mode_push(struct Ctx* ctx, char c) {
 }
 
 Bool text_mode_pop(struct Ctx* ctx) {
-    if (ctx->input.mode.t != InputT_Text) {
+    if (ctx->input.mode.t != InputTag_Text) {
         return False;
     }
 
@@ -2842,7 +2842,7 @@ Bool text_mode_pop(struct Ctx* ctx) {
 void text_mode_rerender(struct Ctx* ctx) {
     struct Input* inp = &ctx->input;
     struct ToolCtx* tc = &CURR_TC(ctx);
-    if (inp->mode.t != InputT_Text) {
+    if (inp->mode.t != InputTag_Text) {
         return;
     }
     struct InputTextData* td = &inp->mode.d.text;
@@ -2914,10 +2914,13 @@ void sel_circ_init_and_show(struct Ctx* ctx, Button button, i32 x, i32 y) {
     sc->y = y;
 
     switch (ctx->input.mode.t) {
-        case InputT_Text:
-        case InputT_Transform:
-        case InputT_Console: break;
-        case InputT_Color: {
+        case InputTag_Invalid:
+        case InputTag_Count:
+        //
+        case InputTag_Text:
+        case InputTag_Transform:
+        case InputTag_Console: break;
+        case InputTag_Color: {
             sc->draw_separators = False;
 
             if (BTN_EQ(button, BTN_SEL_CIRC)) {
@@ -2972,7 +2975,7 @@ void sel_circ_init_and_show(struct Ctx* ctx, Button button, i32 x, i32 y) {
                 }
             }
         } break;
-        case InputT_Interact: {
+        case InputTag_Interact: {
             sc->draw_separators = True;
 
             if (BTN_EQ(button, BTN_SEL_CIRC)) {
@@ -3093,7 +3096,7 @@ Rect tool_selection_on_release(struct Ctx* ctx, XButtonReleasedEvent const* even
             canvas_fill_rect(dc->cv.im, p, dims, bg_col);
         }
 
-        input_mode_set(ctx, InputT_Transform);
+        input_mode_set(ctx, InputTag_Transform);
     }
 
     // all actions already done above
@@ -3109,7 +3112,7 @@ Rect tool_text_on_release(struct Ctx* ctx, XButtonReleasedEvent const* event) {
     assert(tc->t == Tool_Text);
 
     tc->d.text.lb_corner = pt_from_scr_to_cv_xy(&ctx->dc, event->x, event->y);
-    input_mode_set(ctx, InputT_Text);
+    input_mode_set(ctx, InputTag_Text);
 
     return RNIL;
 }
@@ -4527,7 +4530,7 @@ void update_screen(struct Ctx* ctx, Pt cur_scr, Bool full_redraw) {
     }
 
     // transform mode rectangle
-    if (ctx->input.mode.t == InputT_Transform) {
+    if (ctx->input.mode.t == InputTag_Transform) {
         Transform const trans = OVERLAY_TRANSFORM(&ctx->input.mode);
         Rect const rect = inp->ovr.rect;
         Pt const pivot = {rect.l, rect.t};
@@ -4541,7 +4544,7 @@ void update_screen(struct Ctx* ctx, Pt cur_scr, Bool full_redraw) {
     }
 
     // rectangle around text
-    if (mode->t == InputT_Text) {
+    if (mode->t == InputTag_Text) {
         Rect const text_rect = get_string_rect(
             dc,
             tc->text_font,
@@ -4560,13 +4563,13 @@ void update_screen(struct Ctx* ctx, Pt cur_scr, Bool full_redraw) {
     }
 
     // anchor cross
-    if (WND_ANCHOR_CROSS_SIZE && ctx->input.mode.t == InputT_Interact && !IS_PNIL(inp->anchor)
+    if (WND_ANCHOR_CROSS_SIZE && ctx->input.mode.t == InputTag_Interact && !IS_PNIL(inp->anchor)
         && inp->c.state == CS_None) {
         draw_dash_cross(dc, inp->anchor, WND_ANCHOR_CROSS_SIZE);
     }
 
     // drawer preview
-    if (ctx->input.mode.t == InputT_Interact && tc->t == Tool_Drawer) {
+    if (ctx->input.mode.t == InputTag_Interact && tc->t == Tool_Drawer) {
         brush_cache_update(&tc->d.drawer, tc->line_w, *tc_curr_col(tc), &tc->brush_cache);
         Pt brush_dims = tc->brush_cache.dims;
         Pt lt = {cur.x - (brush_dims.x / 2), cur.y - (brush_dims.y / 2)};
@@ -4582,12 +4585,12 @@ void update_screen(struct Ctx* ctx, Pt cur_scr, Bool full_redraw) {
     }
 
     // brush line resize pivot
-    if (inp->mode.t == InputT_Interact && inp->c.state == CS_Drag && BTN_EQ(inp->c.btn, BTN_LINE_RESIZE)) {
+    if (inp->mode.t == InputTag_Interact && inp->c.state == CS_Drag && BTN_EQ(inp->c.btn, BTN_LINE_RESIZE)) {
         draw_dash_cross(dc, inp->c.pos, WND_ANCHOR_CROSS_SIZE);
     }
 
     // canvas resize graphics
-    if (inp->c.state == CS_Drag && BTN_EQ(ctx->input.c.btn, BTN_CANVAS_RESIZE) && inp->mode.t == InputT_Interact) {
+    if (inp->c.state == CS_Drag && BTN_EQ(ctx->input.c.btn, BTN_CANVAS_RESIZE) && inp->mode.t == InputTag_Interact) {
         draw_dash_rect(
             dc,
             (Pt[4]) {
@@ -4623,8 +4626,8 @@ static u32 draw_module(struct Ctx* ctx, SLModule const* module, Pt c) {
             return x - STATUSLINE_MODULE_SPACING_SMALL_PX;
         } break;
         case SLM_Mode: {
-            char const* name = input_mode_as_str(mode->t);
-            enum Schm const schm = mode->t == InputT_Interact ? SchmNorm : SchmFocus;
+            char const* name = input_tag_to_string(mode->t);
+            enum Schm const schm = mode->t == InputTag_Interact ? SchmNorm : SchmFocus;
             return draw_string(dc, name, c, schm, False);
         } break;
         case SLM_Tool: {
@@ -4633,10 +4636,13 @@ static u32 draw_module(struct Ctx* ctx, SLModule const* module, Pt c) {
         } break;
         case SLM_ToolSettings: {
             switch (mode->t) {
-                case InputT_Color:
-                case InputT_Console:
-                case InputT_Transform: return 0;
-                case InputT_Interact:
+                case InputTag_Invalid:
+                case InputTag_Count:
+                //
+                case InputTag_Color:
+                case InputTag_Console:
+                case InputTag_Transform: return 0;
+                case InputTag_Interact:
                     switch (tc->t) {
                         case Tool_Selection:
                         case Tool_Fill:
@@ -4658,7 +4664,7 @@ static u32 draw_module(struct Ctx* ctx, SLModule const* module, Pt c) {
                         }
                     }
                     UNREACHABLE();
-                case InputT_Text: {
+                case InputTag_Text: {
                     char const* const separator = " ";
                     char const* const font_name = xft_font_name(tc->text_font);
                     usize const str_len = strlen(TEXT_FONT_PROMPT) + 2 /* 2 quotes */
@@ -4704,7 +4710,7 @@ static u32 draw_module(struct Ctx* ctx, SLModule const* module, Pt c) {
             (void)sprintf(col_value, "#%06X", *tc_curr_col(tc) & 0xFFFFFF);
             u32 width = draw_string(dc, col_value, c, SchmNorm, False);
             // draw focused digit
-            if (mode->t == InputT_Color) {
+            if (mode->t == InputTag_Color) {
                 static u32 const hash_w = 1;
                 u32 const curr_dig = mode->d.col.current_digit;
                 char const col_digit_value[] = {[0] = col_value[curr_dig + hash_w], [1] = '\0'};
@@ -4733,7 +4739,7 @@ void update_statusline(struct Ctx* ctx) {
 
     fill_rect(dc, (Pt) {0, clientarea.y}, line_dims, COL_BG(dc, SchmNorm));
 
-    if (mode->t == InputT_Console) {
+    if (mode->t == InputTag_Console) {
         struct InputConsoleData* cl = &mode->d.cl;
         i32 const cmd_y = (i32)(dc->height - STATUSLINE_PADDING_BOTTOM);
 
@@ -4992,48 +4998,120 @@ Bool ipc_init(struct IpcCtx* ipc_ctx, const sd_bus_vtable* vtable, void* ctx) {
     return True;
 }
 
-static void queue_quit(struct Ctx* ctx) {
+void queue_quit(struct Ctx* ctx) {
     ctx->event_loop_result.do_quit = True;
 }
 
-static void queue_show_message(struct Ctx* ctx, char* msg_dyn) {
+void queue_show_message(struct Ctx* ctx, char* msg_dyn) {
     str_free(&ctx->event_loop_result.do_show_message_dyn);
     ctx->event_loop_result.do_show_message_dyn = msg_dyn;
 }
 
-static int ipc_method_set_mode(sd_bus_message* m, void* userdata, sd_bus_error* ret_error) {
-    struct Ctx* ctx = userdata;
-
-    const char* mode = NULL;
-    int r = sd_bus_message_read(m, "s", &mode);
+int ipc_method_list_modes(
+    sd_bus_message* m,
+    __attribute__((unused)) void* userdata,
+    __attribute__((unused)) sd_bus_error* ret_error
+) {
+    sd_bus_message* reply = NULL;
+    int r = sd_bus_message_new_method_return(m, &reply);
     if (r < 0) {
         return r;
     }
 
-    enum InputTag tag = InputT_Interact;
-    if (strcmp(mode, "int") == 0) {
-        tag = InputT_Interact;
-    } else if (strcmp(mode, "col") == 0) {
-        tag = InputT_Color;
-    } else if (strcmp(mode, "cmd") == 0) {
-        tag = InputT_Console;
-    } else if (strcmp(mode, "tfm") == 0) {
-        tag = InputT_Transform;
-    } else if (strcmp(mode, "txt") == 0) {
-        tag = InputT_Text;
-    } else {
-        sd_bus_error_set_const(ret_error, SD_BUS_ERROR_INVALID_ARGS, "Unsupported mode");
+    char* modes[InputTag_Count + 1] = {0};
+    for (i32 mode = 0; mode < InputTag_Count; ++mode) {
+        modes[mode] = (char*)input_tag_to_string((enum InputTag)mode);
+    }
 
+    r = sd_bus_message_append_strv(reply, modes);
+    if (r >= 0) {
+        r = sd_bus_send(NULL, reply, NULL);
+    }
+    reply = sd_bus_message_unref(reply);
+
+    return r;
+}
+
+int ipc_method_set_mode(sd_bus_message* m, void* userdata, sd_bus_error* ret_error) {
+    struct Ctx* ctx = userdata;
+
+    const char* mode_str = NULL;
+    int r = sd_bus_message_read(m, "s", &mode_str);
+    if (r < 0) {
+        return r;
+    }
+
+    enum InputTag mode = input_tag_from_string(mode_str);
+    if (mode == InputTag_Invalid) {
+        char* valid_modes = str_new("");
+        for (i32 i = 0; i < InputTag_Count; ++i) {
+            char* next = str_new("%s%s%s", valid_modes, i > 0 ? ", " : "", input_tag_to_string((enum InputTag)i));
+            str_free(&valid_modes);
+            valid_modes = next;
+        }
+
+        sd_bus_error_setf(
+            ret_error,
+            SD_BUS_ERROR_INVALID_ARGS,
+            "Unsupported mode '%s'; valid modes: %s",
+            mode_str,
+            valid_modes
+        );
+
+        str_free(&valid_modes);
         return -EINVAL;
     }
 
-    input_mode_set(ctx, tag);
+    input_mode_set(ctx, mode);
     update_screen(ctx, PNIL, False);
 
     return sd_bus_reply_method_return(m, "");
 }
 
-static int ipc_method_quit(sd_bus_message* m, void* userdata, __attribute__((unused)) sd_bus_error* ret_error) {
+int ipc_message_send_key(sd_bus_message* m, void* userdata, sd_bus_error* ret_error) {
+    struct Ctx* ctx = userdata;
+
+    char const* key_str = NULL;
+    int r = sd_bus_message_read(m, "s", &key_str);
+    if (r < 0) {
+        return r;
+    }
+
+    KeySym const sym = XStringToKeysym(key_str);
+    if (sym == NoSymbol) {
+        sd_bus_error_setf(ret_error, SD_BUS_ERROR_INVALID_ARGS, "Unknown key '%s'", key_str);
+        return -EINVAL;
+    }
+
+    KeyCode const keycode = XKeysymToKeycode(ctx->dc.dp, sym);
+    if (keycode == 0) {
+        sd_bus_error_setf(ret_error, SD_BUS_ERROR_INVALID_ARGS, "No keycode for key '%s'", key_str);
+        return -EINVAL;
+    }
+
+    XKeyPressedEvent e = {
+        .type = KeyPress,
+        .display = ctx->dc.dp,
+        .window = ctx->dc.window,
+        .root = DefaultRootWindow(ctx->dc.dp),
+        .subwindow = None,
+        .time = CurrentTime,
+        .x = ctx->input.prev_c.x,
+        .y = ctx->input.prev_c.y,
+        .x_root = ctx->input.prev_c.x,
+        .y_root = ctx->input.prev_c.y,
+        .state = 0,
+        .keycode = keycode,
+        .same_screen = True,
+    };
+    XEvent event = {0};
+    event.xkey = e;
+    key_press_hdlr(ctx, &event);
+
+    return sd_bus_reply_method_return(m, "");
+}
+
+int ipc_method_quit(sd_bus_message* m, void* userdata, __attribute__((unused)) sd_bus_error* ret_error) {
     struct Ctx* ctx = userdata;
 
     queue_quit(ctx);
@@ -5085,7 +5163,7 @@ struct Ctx ctx_init(Display* dp) {
             },
         .input =
             (struct Input) {
-                .mode.t = InputT_Interact,
+                .mode.t = InputTag_Interact,
                 .anchor = PNIL,
                 .png_compression_level = PNG_DEFAULT_COMPRESSION,
                 .jpg_quality_level = JPG_DEFAULT_QUALITY,
@@ -5121,7 +5199,9 @@ void setup(Display* dp, struct Ctx* ctx) {
         static sd_bus_vtable app_vtable[] = {
             SD_BUS_VTABLE_START(0),
 
+            SD_BUS_METHOD("ListModes", "", "as", ipc_method_list_modes, 0),
             SD_BUS_METHOD("SetMode", "s", "", ipc_method_set_mode, 0),
+            SD_BUS_METHOD("SendKey", "s", "", ipc_message_send_key, 0),
             SD_BUS_METHOD("Quit", "", "", ipc_method_quit, 0),
 
             SD_BUS_VTABLE_END
@@ -5515,7 +5595,7 @@ void button_press_hdlr(struct Ctx* ctx, XEvent* event) {
     inp->redraw_track[0] = RNIL;
     inp->redraw_track[1] = RNIL;
 
-    if (inp->mode.t == InputT_Transform || inp->mode.t == InputT_Text) {
+    if (inp->mode.t == InputTag_Transform || inp->mode.t == InputTag_Text) {
         // do nothing
     } else if (inp->c.state == CS_None && (BTN_EQ(button, BTN_SEL_CIRC) | BTN_EQ(button, BTN_SEL_CIRC_ALTERNATIVE))) {
         sel_circ_init_and_show(ctx, button, e->x, e->y);
@@ -5556,13 +5636,13 @@ void button_release_hdlr(struct Ctx* ctx, XEvent* event) {
         canvas_change_zoom(dc, inp->prev_c, 1);
     } else if (BTN_EQ(e_btn, BTN_ZOOM_OUT)) {
         canvas_change_zoom(dc, inp->prev_c, -1);
-    } else if (inp->mode.t == InputT_Transform) {
+    } else if (inp->mode.t == InputTag_Transform) {
         struct InputTransformData* transd = &inp->mode.d.trans;
         transd->acc = trans_add(transd->acc, transd->curr);
         transd->curr = TRANSFORM_DEFAULT;
-    } else if (inp->mode.t == InputT_Text) {
+    } else if (inp->mode.t == InputTag_Text) {
         // do not run tool handlers
-    } else if (BTN_EQ(e_btn, BTN_CANVAS_RESIZE) && inp->mode.t == InputT_Interact) {
+    } else if (BTN_EQ(e_btn, BTN_CANVAS_RESIZE) && inp->mode.t == InputTag_Interact) {
         Pt const cur = pt_from_scr_to_cv_xy(dc, e->x, e->y);
         history_forward(ctx, history_new_as_resize(dc->cv.im));
         canvas_resize(ctx, cur.x, cur.y);
@@ -5604,7 +5684,7 @@ void expose_hdlr(struct Ctx* ctx, XEvent* event) {
 
 static void to_next_input_digit(struct Input* input, Bool is_increment) {
     struct InputMode* mode = &input->mode;
-    assert(mode->t == InputT_Color);
+    assert(mode->t == InputTag_Color);
 
     if (mode->d.col.current_digit == 0 && !is_increment) {
         mode->d.col.current_digit = 5;
@@ -5641,13 +5721,13 @@ void key_press_hdlr(struct Ctx* ctx, XEvent* event) {
     };
 
     // custom conditions
-    if (mode->t == InputT_Interact && BETWEEN(curr.sym, XK_1, XK_9)) {
+    if (mode->t == InputTag_Interact && BETWEEN(curr.sym, XK_1, XK_9)) {
         u32 val = key_sym - XK_1;
         if (val < TCS_NUM) {
             ctx->curr_tc = val;
         }
     }
-    if (mode->t == InputT_Interact && BETWEEN(curr.sym, XK_Left, XK_Down)
+    if (mode->t == InputTag_Interact && BETWEEN(curr.sym, XK_Left, XK_Down)
         && (state_match(curr.mask, ControlMask) || state_match(curr.mask, ControlMask | ShiftMask))) {
         u32 const value = e.state & ShiftMask ? 25 : 5;
         canvas_resize(
@@ -5663,7 +5743,7 @@ void key_press_hdlr(struct Ctx* ctx, XEvent* event) {
         );
     }
     // change selected color digit with pressed key
-    if (mode->t == InputT_Color && strlen(lookup_buf) == 1) {
+    if (mode->t == InputTag_Color && strlen(lookup_buf) == 1) {
         i32 val = lookup_buf[0]
             - (BETWEEN(lookup_buf[0], '0', '9')       ? '0'
                    : BETWEEN(lookup_buf[0], 'a', 'f') ? ('a' - 10)
@@ -5680,13 +5760,13 @@ void key_press_hdlr(struct Ctx* ctx, XEvent* event) {
     }
 
     // else-if chain to filter keys
-    if (mode->t == InputT_Console) {
+    if (mode->t == InputTag_Console) {
         struct InputConsoleData* cl = &ctx->input.mode.d.cl;
         if (KEY_EQ(curr, KEY_CL_MODE_INTERACT)) {
             if (cl->compls_arr) {
                 cl_compls_free(cl);
             } else {
-                input_mode_set(ctx, InputT_Interact);
+                input_mode_set(ctx, InputTag_Interact);
             }
         } else if (KEY_EQ(curr, KEY_CL_CLIPBOARD_PASTE)) {
             trigger_clipboard_paste(&ctx->dc, atoms[A_Utf8string]);
@@ -5704,7 +5784,7 @@ void key_press_hdlr(struct Ctx* ctx, XEvent* event) {
             }
         } else if (KEY_EQ(curr, KEY_CL_RUN)) {  // run command
             char* cmd_dyn = cl_cmd_get_str_dyn(cl);
-            input_mode_set(ctx, InputT_Interact);
+            input_mode_set(ctx, InputTag_Interact);
             ClCPrsResult parse_res = cl_cmd_parse(ctx, cmd_dyn);
             str_free(&cmd_dyn);
             switch (parse_res.t) {
@@ -5793,17 +5873,19 @@ void key_press_hdlr(struct Ctx* ctx, XEvent* event) {
     }
     if (CAN_ACTION(inp, curr, ANY_MODE, ACT_PASTE_IMAGE)) {
         switch (mode->t) {
-            case InputT_Interact:
+            case InputTag_Invalid:
+            case InputTag_Count: break;
+            case InputTag_Interact:
                 trigger_clipboard_paste(&ctx->dc, atoms[A_ImagePng]);
                 // handled in selection_notify_hdlr
                 break;
-            case InputT_Text:
-            case InputT_Color:
-            case InputT_Console:
+            case InputTag_Text:
+            case InputTag_Color:
+            case InputTag_Console:
                 trigger_clipboard_paste(&ctx->dc, atoms[A_Utf8string]);
                 // handled in selection_notify_hdlr
                 break;
-            case InputT_Transform: trace("xpaint: can't paste in transform mode"); break;
+            case InputTag_Transform: trace("xpaint: can't paste in transform mode"); break;
         }
     }
     if (CAN_ACTION(inp, curr, ANY_MODE, ACT_COPY_AREA)) {
@@ -5838,13 +5920,13 @@ void key_press_hdlr(struct Ctx* ctx, XEvent* event) {
         canvas_change_zoom(&ctx->dc, ctx->input.prev_c, -1);
     }
     if (CAN_ACTION(inp, curr, ANY_MODE, ACT_MODE_INTERACT)) {
-        input_mode_set(ctx, InputT_Interact);
+        input_mode_set(ctx, InputTag_Interact);
     }
     if (CAN_ACTION(inp, curr, MF_Int, ACT_MODE_COLOR)) {
-        input_mode_set(ctx, InputT_Color);
+        input_mode_set(ctx, InputTag_Color);
     }
     if (CAN_ACTION(inp, curr, MF_Int, ACT_MODE_CONSOLE)) {
-        input_mode_set(ctx, InputT_Console);
+        input_mode_set(ctx, InputTag_Console);
     }
     if (CAN_ACTION(inp, curr, MF_Color, ACT_ADD_COLOR)) {
         u32 const len = arrlen(CURR_TC(ctx).colarr);
@@ -5889,14 +5971,14 @@ void key_press_hdlr(struct Ctx* ctx, XEvent* event) {
     }
 
     // else-if chain to filter keys
-    if (mode->t == InputT_Text) {
+    if (mode->t == InputTag_Text) {
         if (KEY_EQ(curr, KEY_TX_MODE_INTERACT)) {
             history_forward(ctx, history_new_as_damage(dc->cv.im, inp->ovr.rect));
             ximage_blend(dc->cv.im, inp->ovr.im, inp->ovr.rect);
             overlay_clear(&inp->ovr);
-            input_mode_set(ctx, InputT_Interact);
+            input_mode_set(ctx, InputTag_Interact);
         } else if (KEY_EQ(curr, KEY_TX_CONFIRM)) {
-            input_mode_set(ctx, InputT_Transform);
+            input_mode_set(ctx, InputTag_Transform);
         } else if (KEY_EQ(curr, KEY_TX_PASTE_TEXT)) {
             trigger_clipboard_paste(&ctx->dc, atoms[A_Utf8string]);
         } else if (KEY_EQ(curr, KEY_TX_ERASE_ALL)) {
@@ -5947,7 +6029,7 @@ void motion_notify_hdlr(struct Ctx* ctx, XEvent* event) {
                 update_screen(ctx, (Pt) {e->x, e->y}, False);
             }
         } else if (elapsed_from_last >= DRAG_EVENT_PROC_PERIOD_US) {
-            if (inp->mode.t == InputT_Transform) {
+            if (inp->mode.t == InputTag_Transform) {
                 struct InputTransformData* transd = &inp->mode.d.trans;
                 Pt const cur_delta = {cur.x - inp->c.pos.x, cur.y - inp->c.pos.y};
 
@@ -6011,7 +6093,7 @@ void motion_notify_hdlr(struct Ctx* ctx, XEvent* event) {
                 }
 
                 update_screen(ctx, (Pt) {e->x, e->y}, False);
-            } else if (inp->mode.t == InputT_Interact && BTN_EQ(inp->c.btn, BTN_LINE_RESIZE)) {
+            } else if (inp->mode.t == InputTag_Interact && BTN_EQ(inp->c.btn, BTN_LINE_RESIZE)) {
                 tc->line_w = (u32)fabs(dpt_dist(pt_to_dpt(inp->c.pos), pt_to_dpt(cur))) * 2;
             } else if (tc->on_drag) {
                 Rect curr_damage = tc->on_drag(ctx, e);
@@ -6142,7 +6224,7 @@ static void copy_image_to_transform_mode(struct Ctx* ctx, XImage* im) {
     ximage_blend(ovr->im, im, RNIL);
     ovr->rect = ximage_calc_damage(ovr->im);
     input_set_damage(&ctx->input, ovr->rect);
-    input_mode_set(ctx, InputT_Transform);
+    input_mode_set(ctx, InputTag_Transform);
 }
 
 void selection_notify_hdlr(struct Ctx* ctx, XEvent* event) {
@@ -6215,7 +6297,9 @@ void selection_notify_hdlr(struct Ctx* ctx, XEvent* event) {
         XDeleteProperty(dc->dp, e.requestor, e.property);
     } else if (e.target == atoms[A_Utf8string]) {
         switch (ctx->input.mode.t) {
-            case InputT_Console:
+            case InputTag_Invalid:
+            case InputTag_Count: break;
+            case InputTag_Console:
                 for (u32 i = 0; i < count; ++i) {
                     // not letter, because utf-8 is multibyte enc
                     char elem = (char)data_xdyn[i];
@@ -6223,7 +6307,7 @@ void selection_notify_hdlr(struct Ctx* ctx, XEvent* event) {
                 }
                 update_statusline(ctx);
                 break;
-            case InputT_Color: {
+            case InputTag_Color: {
                 if (data_xdyn) {
                     if (argb_from_hex_col((char*)data_xdyn, tc_curr_col(tc))) {
                         update_statusline(ctx);
@@ -6233,7 +6317,7 @@ void selection_notify_hdlr(struct Ctx* ctx, XEvent* event) {
                 }
             } break;
                 // FIXME combine with InputT_Controle handler?
-            case InputT_Text:
+            case InputTag_Text:
                 for (u32 i = 0; i < count; ++i) {
                     // not letter, because utf-8 is multibyte enc
                     char elem = (char)data_xdyn[i];
@@ -6241,12 +6325,12 @@ void selection_notify_hdlr(struct Ctx* ctx, XEvent* event) {
                 }
                 update_screen(ctx, PNIL, False);
                 break;
-            case InputT_Interact:
-            case InputT_Transform:
+            case InputTag_Interact:
+            case InputTag_Transform:
                 trace(
                     "xpaint: UTF8_STRING clipboard paste not"
                     " implemented for %s mode",
-                    input_mode_as_str(ctx->input.mode.t)
+                    input_tag_to_string(ctx->input.mode.t)
                 );
                 break;
         }
@@ -6263,7 +6347,7 @@ void client_message_hdlr(struct Ctx* ctx, XEvent* event) {
     XClientMessageEvent* e = (XClientMessageEvent*)event;
     enum InputTag mode = ctx->input.mode.t;
 
-    if (e->message_type == atoms[A_XDndPosition] && mode == InputT_Interact) {
+    if (e->message_type == atoms[A_XDndPosition] && mode == InputTag_Interact) {
         XSendEvent(
             dc->dp,
             e->data.l[0],
@@ -6281,7 +6365,7 @@ void client_message_hdlr(struct Ctx* ctx, XEvent* event) {
                 .data.l[4] = (long)atoms[A_XDndActionCopy],
             }
         );
-    } else if (e->message_type == atoms[A_XDndDrop] && mode == InputT_Interact) {
+    } else if (e->message_type == atoms[A_XDndDrop] && mode == InputTag_Interact) {
         XConvertSelection(
             dc->dp,
             atoms[A_XDndSelection],
